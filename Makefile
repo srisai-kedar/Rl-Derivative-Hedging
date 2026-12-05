@@ -1,4 +1,4 @@
-.PHONY: install lint type test test-fast audit train eval dashboard
+.PHONY: install lint type test test-fast audit train eval dashboard frontier
 install:
 	pip install -r requirements.txt -r requirements-dev.txt hypothesis && pip install -e .
 lint:
@@ -15,3 +15,7 @@ train:
 	python -m src.training.train --config configs/training.yaml
 dashboard:
 	streamlit run src/dashboard/app.py
+frontier:
+	python -m experiments.frontier --deep-lams 0.03 0.3 3 --deep-cvar \
+		--ww-gammas 0.01 0.1 1 10 100 1000 --n-episodes 1000 \
+		$(foreach s,$(SAC),--sac $(s)) --output results/frontier
