@@ -392,6 +392,8 @@ class HedgingEnv(gym.Env):
             "bs_delta": float(self._bs_deltas[0]),
             "hedge_pos": float(self.state.hedge_pos),
             "option_value": float(self.state.option_value),
+            "tau": float(self.state.T_remaining_years),
+            "sigma": float(self.sigma),
         }
         return self._build_obs(), reset_info
 
@@ -551,6 +553,8 @@ class HedgingEnv(gym.Env):
             "step_pnl": step_pnl,
             "cumulative_pnl": self.state.cumulative_pnl,
             "cumulative_cost": self.state.cumulative_cost,
+            "tau": float(self.state.T_remaining_years),
+            "sigma": float(self.sigma),
         }
         if self.state.is_terminal:
             info["terminal_pnl"] = self.state.cumulative_pnl

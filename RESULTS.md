@@ -192,3 +192,74 @@ skill.
 
 The next step is therefore to train with a risk objective (risk-aversion sweep
 or CVaR) and compare policies on a cost-versus-risk frontier.
+
+## Cost-versus-risk frontier (2026-12-05)
+
+### Setup
+
+All policies run on the same 1,000 shared-seed episodes of the
+`eval_environment` in `configs/training.yaml` (GBM, `sigma=0.20`, `mu=0.10`,
+`kappa=0.001`, self-financing cash account, liquidation at expiry).
+Reproduce with `make frontier SAC="0=<run> 0.03=<run> 0.3=<run> 3=<run>"`;
+outputs are in `results/frontier/` (git-ignored).
+
+- **SAC (RL):** per-step reward `pnl - lambda * pnl**2`, `lambda` in
+  {0, 0.03, 0.3, 3}, 300k steps each, seed 42, one run per `lambda`.
+- **Deep hedging:** MLP trained pathwise on 1,500 batches of 8,192 fresh GBM
+  paths, minimising `-E[PnL] + lambda * Var[PnL]` (`lambda` in {0.03, 0.3, 3})
+  or CVaR 95% of the loss (Rockafellar-Uryasev). Its pathwise P&L reproduces
+  `HedgingEnv` exactly (`tests/test_deep_hedging.py`).
+- **Whalley-Wilmott:** no-trade band `delta +/- H`,
+  `H = (1.5 e^{-r tau} kappa S Gamma^2 / gamma)^{1/3}`,
+  `gamma` in {0.01, 0.1, 1, 10, 100, 1000}.
+
+![Cost versus risk frontier](docs/figures/frontier_std.png)
+
+| Policy | Mean P&L | Std P&L | CVaR 95% | Mean cost | Pareto (std) |
+|---|---:|---:|---:|---:|:---:|
+| BS delta | -0.267 | 0.433 | -1.278 | 0.282 | yes |
+| No hedge | -0.442 | 4.778 | -13.831 | 0.000 | yes |
+| SAC, λ=0 | -0.005 | 2.617 | -7.218 | 0.228 | |
+| SAC, λ=0.03 | -0.100 | 1.841 | -5.291 | 0.249 | |
+| SAC, λ=0.3 | -0.190 | 1.073 | -2.716 | 0.192 | |
+| SAC, λ=3 | -0.225 | 0.838 | -2.246 | 0.219 | |
+| Deep hedging, MV λ=0.03 | -0.075 | 1.486 | -3.884 | 0.196 | |
+| Deep hedging, MV λ=0.3 | -0.202 | 0.517 | -1.423 | 0.238 | |
+| Deep hedging, MV λ=3 | -0.237 | 0.470 | -1.311 | 0.263 | |
+| Deep hedging, CVaR 95% | -0.231 | 0.471 | -1.270 | 0.255 | |
+| WW, γ=0.01 | -0.225 | 1.798 | -3.452 | 0.130 | yes |
+| WW, γ=0.1 | -0.177 | 0.950 | -1.936 | 0.154 | yes |
+| WW, γ=1 | -0.178 | 0.634 | -1.534 | 0.181 | yes |
+| WW, γ=10 | -0.200 | 0.500 | -1.320 | 0.214 | yes |
+| WW, γ=100 | -0.227 | 0.451 | -1.254 | 0.243 | yes |
+| WW, γ=1000 | -0.246 | 0.437 | -1.256 | 0.262 | yes |
+
+Paired bootstrap 95% CIs against BS delta (5,000 resamples, same seeds):
+
+| Policy | Δ cost | Δ CVaR 95% | Δ std |
+|---|---|---|---|
+| WW, γ=10 | -0.068 [-0.070, -0.066] | -0.042 [-0.114, 0.025] | +0.067 [0.052, 0.083] |
+| WW, γ=100 | -0.039 [-0.040, -0.038] | +0.024 [-0.018, 0.066] | +0.018 [0.010, 0.027] |
+| Deep hedging, CVaR | -0.027 [-0.028, -0.026] | +0.008 [-0.066, 0.077] | +0.038 [0.024, 0.054] |
+| Deep hedging, MV λ=3 | -0.019 [-0.020, -0.018] | -0.032 [-0.103, 0.035] | +0.037 [0.023, 0.052] |
+| SAC, λ=3 | -0.063 [-0.065, -0.062] | -0.968 [-1.210, -0.727] | +0.405 [0.357, 0.452] |
+
+### Interpretation
+
+- **Cost-aware hedging beats BS delta on cost at the same tail risk.** The
+  WW band at γ=10 cuts mean cost by 24% and the deep hedger (CVaR objective)
+  by 10%, with 95% CVaR statistically indistinguishable from BS delta. The
+  price is a small rise in P&L standard deviation (+4% to +15%).
+- **WW is the efficient frontier here.** Under GBM with proportional costs and
+  a known sigma it is the near-optimal asymptotic solution, so it is the right
+  bar to beat. Deep hedging gets within a few percent of it without being told
+  the structure of the solution.
+- **A risk objective fixes most of SAC's problem, but not all of it.**
+  Raising λ from 0 to 3 cuts SAC's P&L std by 68% (2.62 to 0.84) and lifts its
+  CVaR from -7.2 to -2.2. It remains dominated by both WW and deep hedging.
+  The per-step reward gives SAC noisy, delayed credit for a terminal risk
+  measure, while deep hedging differentiates the terminal risk directly.
+- **Caveats:** one training seed per SAC setting and 300k steps; GBM with a
+  known sigma, where WW is close to optimal. The interesting tests for learned
+  hedgers are model misspecification (Heston, jumps) and real data, which are
+  the next steps.

@@ -1,0 +1,101 @@
+"""Deep hedging: pathwise P&L must match the environment exactly."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+
+from src.envs.hedging_env import HedgingEnv
+from src.training.deep_hedging import (
+    DeepHedgeConfig,
+    DeepHedgePolicy,
+    HedgeNet,
+    load_deep_hedger,
+    pathwise_pnl,
+    risk_loss,
+    save_deep_hedger,
+    simulate_batch,
+    train_deep_hedger,
+)
+from src.training.hyperparams import EnvironmentConfig
+
+
+@pytest.fixture
+def env_cfg() -> EnvironmentConfig:
+    return EnvironmentConfig(mu=0.1, kappa=0.002)
+
+
+@pytest.mark.parametrize("liquidate", [True, False])
+def test_pathwise_pnl_matches_environment(env_cfg, liquidate):
+    env_cfg.liquidate_at_expiry = liquidate
+    torch.manual_seed(0)
+    model = HedgeNet(16)
+    policy = DeepHedgePolicy(model, env_cfg.K, env_cfg.T, env_cfg.dt, "dh_test")
+    env = HedgingEnv(**env_cfg.as_dict())
+    for seed in range(3):
+        obs, info = env.reset(seed=seed)
+        done = False
+        while not done:
+            obs, _, done, _, info = env.step(np.array([policy.predict(obs, info)]))
+        batch = {
+            "S": env.state.price_path[None, :],
+            "C": env._option_values[None, :],
+            "delta": env._bs_deltas[None, :],
+            "sigma": np.array([env.sigma]),
+        }
+        with torch.no_grad():
+            pnl = float(pathwise_pnl(model, env_cfg, batch)[0])
+        assert pnl == pytest.approx(info["terminal_pnl"], abs=1e-3)
+
+
+def test_simulated_paths_have_requested_drift(env_cfg):
+    b = simulate_batch(env_cfg, 20000, np.random.default_rng(0))
+    log_ret = np.log(b["S"][:, -1] / b["S"][:, 0])
+    horizon = env_cfg.T * env_cfg.dt
+    expected = (0.1 - 0.5 * env_cfg.sigma**2) * horizon
+    assert log_ret.mean() == pytest.approx(expected, abs=0.003)
+    assert b["S"].shape == (20000, env_cfg.T + 1)
+
+
+@pytest.mark.parametrize("objective", ["mean_variance", "cvar"])
+def test_short_training_reduces_loss(env_cfg, objective):
+    cfg = DeepHedgeConfig(objective=objective, lam=1.0, n_iters=40, batch_size=512)
+    model, history = train_deep_hedger(env_cfg, cfg)
+    assert np.mean(history[-5:]) < np.mean(history[:5])
+    policy = DeepHedgePolicy(model, env_cfg.K, env_cfg.T, env_cfg.dt, "dh")
+    infos = [
+        {"S": s, "tau": 0.05, "sigma": 0.2, "hedge_pos": 0.3, "bs_delta": 0.5}
+        for s in (80.0, 100.0, 120.0)
+    ]
+    out = policy.predict_batch(np.zeros((3, 7)), infos)
+    assert out.shape == (3,) and np.all((out >= 0) & (out <= 1))
+
+
+def test_save_load_roundtrip(tmp_path):
+    cfg = DeepHedgeConfig(hidden=8)
+    model = HedgeNet(8)
+    path = str(tmp_path / "dh.pt")
+    save_deep_hedger(model, cfg, path)
+    loaded, loaded_cfg = load_deep_hedger(path)
+    assert loaded_cfg == cfg
+    for a, b in zip(
+        model.state_dict().values(), loaded.state_dict().values(), strict=True
+    ):
+        assert torch.equal(a, b)
+
+
+def test_config_and_env_validation(env_cfg):
+    with pytest.raises(ValueError):
+        DeepHedgeConfig(objective="sharpe")
+    with pytest.raises(ValueError):
+        DeepHedgeConfig(alpha=1.5)
+    with pytest.raises(ValueError):
+        risk_loss(torch.zeros(4), DeepHedgeConfig(objective="cvar"))
+    legacy = EnvironmentConfig(cash_account=False)
+    with pytest.raises(ValueError):
+        train_deep_hedger(legacy, DeepHedgeConfig(n_iters=1))
+    with pytest.raises(ValueError):
+        train_deep_hedger(
+            EnvironmentConfig(market_model="heston"), DeepHedgeConfig(n_iters=1)
+        )

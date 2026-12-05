@@ -138,9 +138,16 @@ class BacktestResults:
 
 @runtime_checkable
 class HedgingPolicy(Protocol):
-    """Structural interface implemented by every evaluated hedging policy."""
+    """Structural interface implemented by every evaluated hedging policy.
 
-    name: ClassVar[str]
+    ``name`` may be a class attribute or, for parameterised baselines such as
+    Whalley-Wilmott bands, an instance attribute (e.g. ``"ww_g1"``).
+    """
+
+    @property
+    def name(self) -> str:
+        """Label used as ``agent_type`` in results."""
+        ...
 
     def predict(self, obs: np.ndarray, info: dict) -> float:
         """Return a target hedge ratio in [0, 1]."""

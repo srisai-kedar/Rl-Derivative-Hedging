@@ -22,6 +22,15 @@ the P&L of the hedged short-option portfolio after costs.
 
 ## Key Results
 
+**Cost-versus-risk frontier (1,000 shared episodes, self-financing accounting).**
+A Whalley-Wilmott no-trade band and a deep-hedging policy trained pathwise on
+CVaR both cut transaction cost versus Black-Scholes delta (by 24% and 10%) at a
+95% CVaR that is statistically indistinguishable from it. SAC with a
+risk-averse reward cuts its own P&L std by 68% but is still dominated. Details:
+[RESULTS.md](RESULTS.md#cost-versus-risk-frontier-2026-12-05).
+
+![Cost versus risk frontier](docs/figures/frontier_std.png)
+
 > **Accounting fix (2026-12-05).** Earlier results used P&L that let the hedger
 > earn the stock's drift for free (no funding cost, no interest on the premium)
 > and skipped the closing trade at expiry. The environment now uses a
@@ -175,7 +184,19 @@ HPO defaults use a held-out evaluation block beginning at seed `10000`. Use
 SQLite studies receive a `.metadata.json` sidecar with seeds, search space,
 objective, and a manifest.
 
-### 5. Experiment framework
+### 5. Cost-versus-risk frontier
+
+```bash
+python -m src.training.deep_hedging --objective cvar --lam 0 --output results/dh_cvar.pt
+make frontier SAC="0=checkpoints/<run_lambda0> 3=checkpoints/<run_lambda3>"
+```
+
+`experiments/frontier.py` evaluates BS delta, no hedge, SAC checkpoints,
+deep hedgers (`src/training/deep_hedging.py`) and Whalley-Wilmott bands
+(`src/baselines/whalley_wilmott.py`) on shared seeds, then writes
+`frontier.csv` and the frontier plots.
+
+### 6. Experiment framework
 
 ```bash
 python -m experiments.runner --experiment experiments/baseline_multiseed.yaml --dry-run
@@ -196,8 +217,9 @@ rl-derivative-hedging/
 |-- src/
 |   |-- finance/          Black-Scholes pricing, Greeks, transaction costs
 |   |-- simulation/       GBM, Heston, and Merton price-path generators
+|   |-- baselines/        Whalley-Wilmott no-trade band
 |   |-- envs/             Gymnasium hedging environment
-|   |-- training/         SAC training, env factory, callbacks, HPO
+|   |-- training/         SAC training, deep hedging, env factory, callbacks, HPO
 |   |-- evaluation/       Backtest, metrics, robustness, Plotly charts
 |   `-- dashboard/        Streamlit dashboard
 |-- tests/                Pytest suite with coverage gate
