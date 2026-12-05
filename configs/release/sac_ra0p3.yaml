@@ -1,0 +1,58 @@
+# Release config for the sac_ra0p3 checkpoint (risk_aversion=0.3, 300k steps).
+# Generated from configs/training.yaml; matches the config recorded in the
+# checkpoint's run_manifest.json. Retrain with:
+#   python -m src.training.train --config configs/release/sac_ra0p3.yaml
+run:
+  name: sac_ra0p3
+  seed: 42
+  total_timesteps: 300000
+  n_envs: 4
+  progress_bar: false
+environment:
+  S0: 100.0
+  K: 100.0
+  T: 30
+  r: 0.05
+  mu: 0.1
+  sigma: 0.2
+  dt: 0.003968
+  kappa: 0.001
+  cash_account: true
+  liquidate_at_expiry: true
+  randomise_params: true
+  sigma_range:
+  - 0.1
+  - 0.4
+  risk_aversion: 0.3
+eval_environment:
+  randomise_params: false
+  sigma: 0.2
+sac:
+  policy: MlpPolicy
+  learning_rate: 0.0003
+  buffer_size: 500000
+  learning_starts: 10000
+  batch_size: 512
+  tau: 0.005
+  gamma: 1.0
+  train_freq: 1
+  gradient_steps: 1
+  ent_coef: auto
+  policy_kwargs:
+    net_arch:
+    - 256
+    - 256
+vec_normalize:
+  norm_obs: true
+  norm_reward: true
+  clip_obs: 10.0
+  clip_reward: 10.0
+callbacks:
+  eval_freq: 50000
+  n_eval_episodes: 100
+  save_freq: 100000
+  verbose: 1
+paths:
+  checkpoints_dir: checkpoints
+  results_dir: results
+  tb_log_name: SAC

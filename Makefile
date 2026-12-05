@@ -1,4 +1,4 @@
-.PHONY: install lint type test test-fast audit train eval dashboard frontier model-hedging real-data
+.PHONY: install lint type test test-fast audit train eval dashboard frontier model-hedging real-data robustness-tests reproduce fetch-artifacts verify release
 install:
 	pip install -r requirements.txt -r requirements-dev.txt hypothesis && pip install -e .
 lint:
@@ -24,3 +24,16 @@ model-hedging:
 		--output results/model_hedging
 real-data:
 	python -m experiments.real_data --output results/real_data
+robustness-tests:
+	python -m experiments.robustness_tests \
+		--deep results/frontier/dh_mv3.pt results/frontier/dh_cvar.pt \
+		--ww-gamma 10 100 $(foreach s,$(SAC),--sac $(s)) --n-episodes 500 \
+		--output results/robustness_tests
+fetch-artifacts:
+	python scripts/fetch_release.py
+reproduce:
+	bash scripts/reproduce.sh
+verify:
+	python scripts/verify_results.py
+release:
+	python scripts/package_release.py --version $(VERSION)
