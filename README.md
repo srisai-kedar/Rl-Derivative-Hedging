@@ -22,6 +22,14 @@ the P&L of the hedged short-option portfolio after costs.
 
 ## Key Results
 
+> **Accounting fix (2026-12-05).** Earlier results used P&L that let the hedger
+> earn the stock's drift for free (no funding cost, no interest on the premium)
+> and skipped the closing trade at expiry. The environment now uses a
+> self-financing cash account, liquidates at expiry, simulates a real-world
+> drift `mu = 0.10`, and trains SAC with `gamma = 1.0`. Re-evaluated numbers
+> are in [RESULTS.md](RESULTS.md#accounting-fix-2026-12-05). The table below is
+> the legacy-accounting result and is kept for reference.
+
 Full evaluation run: `results/phase6_eval_1000/`, 1,000 shared-seed episodes per
 policy using checkpoint `checkpoints/sac_hedging_20260721_002714/best_model.zip`.
 
@@ -62,8 +70,8 @@ Two separations are intentional:
 Requirements: Python 3.11+ and pip.
 
 ```bash
-git clone https://github.com/yourusername/rl-derivative-hedging
-cd rl-derivative-hedging
+git clone https://github.com/srisai-kedar/Rl-Derivative-Hedging
+cd Rl-Derivative-Hedging
 pip install -e .
 pip install -r requirements-dev.txt
 ```
@@ -80,8 +88,10 @@ block inherits unspecified environment values. Supported environment keys are:
 | Key | Meaning | Default |
 |---|---|---:|
 | `risk_aversion` | Reward penalty `raw_pnl - lambda * raw_pnl**2` | `0.0` |
-| `liquidate_at_expiry` | Charge the final position-closing trade | `false` |
-| `include_financing` | Deduct risk-free financing on held stock | `false` |
+| `cash_account` | Self-financing cash account: premium earns `r`, stock is funded | `true` |
+| `liquidate_at_expiry` | Charge the final position-closing trade | `true` |
+| `mu` | Real-world drift of the underlying (`null` means `r`) | `null` |
+| `include_financing` | Legacy: deduct `r*dt*a*S` (requires `cash_account: false`) | `false` |
 | `market_model` | `gbm`, `heston`, or `merton` | `gbm` |
 | `market_model_kwargs` | Validated model-specific parameters | `{}` |
 | `observation_mode` | Observation ablation mode | `full` |

@@ -32,6 +32,7 @@ class EpisodeState:
     option_value: float = 0.0  # Current BS call value
     cumulative_pnl: float = 0.0
     cumulative_cost: float = 0.0
+    cash: float = 0.0  # Self-financing cash account (premium - stock - costs)
 
     def __post_init__(self) -> None:
         assert self.price_path.shape == (self.T_days + 1,), (

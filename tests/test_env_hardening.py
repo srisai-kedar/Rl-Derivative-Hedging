@@ -33,8 +33,8 @@ def _rollout(env: HedgingEnv, acts: list[float], seed: int):
 @PROFILE
 @given(acts=actions, seed=seeds)
 def test_terminal_pnl_telescoping_identity(acts, seed):
-    """P&L == C0 - payoff + sum(a_t dS_t) - sum(cost): the report's Eq. (7)."""
-    env = HedgingEnv(kappa=0.002)
+    """Legacy P&L == C0 - payoff + sum(a_t dS_t) - sum(cost): Eq. (7)."""
+    env = HedgingEnv(kappa=0.002, cash_account=False, liquidate_at_expiry=False)
     infos, _ = _rollout(env, acts, seed)
     path = env.state.price_path
     a = np.clip(np.array(acts, dtype=np.float32).astype(float), 0, 1)
@@ -49,7 +49,7 @@ def test_terminal_pnl_telescoping_identity(acts, seed):
 @PROFILE
 @given(acts=actions, seed=seeds)
 def test_liquidation_adds_exact_closing_cost(acts, seed):
-    base, _ = _rollout(HedgingEnv(kappa=0.003), acts, seed)
+    base, _ = _rollout(HedgingEnv(kappa=0.003, liquidate_at_expiry=False), acts, seed)
     liq, _ = _rollout(HedgingEnv(kappa=0.003, liquidate_at_expiry=True), acts, seed)
     final_pos = base[-1]["hedge_pos"]
     s_t = base[-1]["S"]
@@ -62,8 +62,9 @@ def test_liquidation_adds_exact_closing_cost(acts, seed):
 @given(acts=actions, seed=seeds)
 def test_financing_identity(acts, seed):
     """Financing = sum_t r*dt*a_t*S_t (funded at the risk-free rate)."""
-    base, _ = _rollout(HedgingEnv(), acts, seed)
-    env = HedgingEnv(include_financing=True)
+    legacy = {"cash_account": False, "liquidate_at_expiry": False}
+    base, _ = _rollout(HedgingEnv(**legacy), acts, seed)
+    env = HedgingEnv(include_financing=True, **legacy)
     fin, _ = _rollout(env, acts, seed)
     target = np.array([i["hedge_pos"] for i in fin])
     s_before = env.state.price_path[:-1]  # price at which each position is held
@@ -72,6 +73,57 @@ def test_financing_identity(acts, seed):
     assert fin[-1]["terminal_pnl"] == pytest.approx(
         base[-1]["terminal_pnl"] - expected, abs=1e-9
     )
+
+
+@PROFILE
+@given(acts=actions, seed=seeds, mu=st.floats(min_value=-0.2, max_value=0.4))
+def test_cash_account_identity(acts, seed, mu):
+    """Self-financing P&L equals the replicated cash-account value.
+
+    cash_0 = C0; each step pays trade*S + cost, then grows by exp(r*dt);
+    at expiry the stock is sold (less cost) and the option pays intrinsic.
+    """
+    env = HedgingEnv(kappa=0.002, mu=mu)
+    infos, _ = _rollout(env, acts, seed)
+    path = env.state.price_path
+    a = np.clip(np.array(acts, dtype=np.float32).astype(float), 0, 1)
+    growth = np.exp(env.r * env.dt)
+    cash, pos = env._option_values[0], 0.0
+    for t, target in enumerate(a):
+        cash -= (target - pos) * path[t] + env.kappa * abs(target - pos) * path[t]
+        cash *= growth
+        pos = target
+    cash += pos * path[-1] - env.kappa * pos * path[-1]
+    expected = cash - max(path[-1] - env.K, 0.0)
+    assert infos[-1]["terminal_pnl"] == pytest.approx(expected, abs=1e-9)
+    assert env.state.cash - env.state.option_value == pytest.approx(expected, abs=1e-9)
+    step_sum = sum(i["step_pnl"] for i in infos)
+    assert step_sum == pytest.approx(infos[-1]["terminal_pnl"], abs=1e-9)
+
+
+def test_cash_account_removes_free_drift():
+    """Frictionless BS-delta hedging has ~zero mean P&L whatever the drift."""
+    for mu in (0.05, 0.25):
+        env = HedgingEnv(kappa=0.0, mu=mu)
+        pnls = []
+        for seed in range(400):
+            _, info = env.reset(seed=seed)
+            done = False
+            while not done:
+                _, _, done, _, info = env.step(np.array([info["bs_delta"]]))
+            pnls.append(info["terminal_pnl"])
+        se = np.std(pnls) / np.sqrt(len(pnls))
+        assert abs(np.mean(pnls)) < 4 * se + 0.02
+
+
+def test_cash_account_and_legacy_financing_are_exclusive():
+    with pytest.raises(ConfigurationError):
+        HedgingEnv(include_financing=True)
+
+
+def test_mu_must_be_finite():
+    with pytest.raises(ConfigurationError):
+        HedgingEnv(mu=float("nan"))
 
 
 @PROFILE

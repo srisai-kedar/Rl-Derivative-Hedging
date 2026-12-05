@@ -22,8 +22,10 @@ class EnvironmentConfig:
     randomise_params: bool = False
     sigma_range: tuple[float, float] = (0.10, 0.40)
     risk_aversion: float = 0.0
-    liquidate_at_expiry: bool = False
+    liquidate_at_expiry: bool = True
     include_financing: bool = False
+    cash_account: bool = True
+    mu: float | None = None
     market_model: str = "gbm"
     market_model_kwargs: dict = field(default_factory=dict)
     observation_mode: str = "full"
@@ -43,6 +45,8 @@ class EnvironmentConfig:
             "risk_aversion": self.risk_aversion,
             "liquidate_at_expiry": self.liquidate_at_expiry,
             "include_financing": self.include_financing,
+            "cash_account": self.cash_account,
+            "mu": self.mu,
             "market_model": self.market_model,
             "market_model_kwargs": dict(self.market_model_kwargs),
             "observation_mode": self.observation_mode,
@@ -59,7 +63,7 @@ class SACConfig:
     learning_starts: int = 10_000
     batch_size: int = 512
     tau: float = 0.005
-    gamma: float = 0.99
+    gamma: float = 1.0
     train_freq: int = 1
     gradient_steps: int = 1
     ent_coef: str | float = "auto"

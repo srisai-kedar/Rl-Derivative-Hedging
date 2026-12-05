@@ -8,10 +8,19 @@ then applies its own keys.
 
 - `risk_aversion: 0.0` applies the step-reward penalty
   `raw_pnl - risk_aversion * raw_pnl**2`; metrics continue to use raw P&L.
-- `liquidate_at_expiry: false` charges the final position-closing trade when
-  enabled.
-- `include_financing: false` deducts risk-free financing on stock held during a
-  step when enabled.
+- `cash_account: true` uses self-financing accounting. The premium received
+  for the short call starts a cash account that accrues `exp(r*dt)` per step;
+  stock purchases and transaction costs are paid from it. Step P&L is the
+  change in `cash + shares * S - C`, so holding stock earns no free drift.
+  `info["financing_cost"]` reports minus the step's interest.
+- `liquidate_at_expiry: true` charges the final position-closing trade.
+- `mu: null` is the real-world drift of the simulated underlying (`null`
+  means `r`). `configs/training.yaml` uses `mu: 0.10`; option marks and
+  `bs_delta` always use the risk-neutral rate `r`.
+- `include_financing: false` is a legacy switch that deducts `r*dt*a*S` without
+  crediting the premium. It requires `cash_account: false`.
+- Legacy accounting (results before 2026-12-05) is
+  `cash_account: false, liquidate_at_expiry: false, mu: null`.
 - `market_model: gbm` selects `gbm`, `heston`, or `merton`.
 - `market_model_kwargs: {}` contains validated model-specific parameters.
 - `observation_mode: full` selects the feature subset below.
