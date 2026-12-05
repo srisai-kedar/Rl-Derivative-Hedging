@@ -36,12 +36,15 @@ from gymnasium import spaces
 from src.envs.episode_state import EpisodeState
 from src.envs.reward import compute_step_reward
 from src.finance.black_scholes import call_delta, call_price
+from src.finance.heston import heston_call_price
+from src.finance.merton import merton_call_delta, merton_call_price
 from src.finance.transaction_costs import proportional_cost
 from src.simulation.gbm import GBMSimulator
 from src.simulation.heston import HestonSimulator
 from src.simulation.merton import MertonJumpDiffusionSimulator
 
 _MARKET_MODELS = {"gbm", "heston", "merton"}
+_PRICING_MODES = {"bs", "model"}
 
 _OBS_KEYS = [
     "price_ratio",
@@ -86,10 +89,17 @@ class HedgingEnv(gym.Env):
     Action: Box(1,) in [0, 1]; non-finite actions raise ``ValueError``.
     Episode: exactly ``T`` steps, then ``terminated=True``.
 
-    Pricing/information convention: option values and ``bs_delta`` are always
-    Black-Scholes marks using the environment's configured (or randomised)
-    ``sigma``. Heston variance and Merton jumps are not inserted into those
-    marks. The top-level ``kappa`` remains the transaction-cost coefficient;
+    Pricing/information convention (``pricing="model"``, the default): the
+    option is marked with the market model's own price, Black-Scholes for GBM,
+    Heston (Fourier) using the current variance ``v_t``, or Merton (series).
+    ``info["model_delta"]`` is that model's delta; ``bs_delta`` is the
+    Black-Scholes delta at the current volatility, which is also the observed
+    ``sigma`` feature (``sqrt(v_t)`` under Heston). ``pricing="bs"`` restores
+    the legacy fixed-sigma Black-Scholes marks. With ``hedge_option=True`` a
+    second instrument, an ATM call (strike ``S0``) expiring
+    ``hedge_option_extra_steps`` after the target, can be traded at a
+    proportional cost ``option_cost`` of its premium; the action becomes
+    ``(shares in [-1, 1], options in [0, 2])``. The top-level ``kappa`` remains the transaction-cost coefficient;
     Heston's variance mean-reversion speed uses the backward-compatible
     ``market_model_kwargs["kappa"]`` key.
 
@@ -148,6 +158,10 @@ class HedgingEnv(gym.Env):
         market_model: str = "gbm",
         market_model_kwargs: dict[str, Any] | None = None,
         observation_mode: str = "full",
+        pricing: str = "model",
+        hedge_option: bool = False,
+        hedge_option_extra_steps: int = 30,
+        option_cost: float = 0.01,
     ) -> None:
         super().__init__()
         self._validate_config(S0, K, T, r, sigma, dt, kappa, sigma_range, risk_aversion)
@@ -162,6 +176,16 @@ class HedgingEnv(gym.Env):
             )
         if mu is not None and not math.isfinite(float(mu)):
             raise ConfigurationError(f"mu must be finite (got {mu}).")
+        if pricing not in _PRICING_MODES:
+            raise ConfigurationError(
+                f"pricing must be one of {sorted(_PRICING_MODES)}, got {pricing!r}."
+            )
+        if hedge_option and not cash_account:
+            raise ConfigurationError("hedge_option requires cash_account=True.")
+        if int(hedge_option_extra_steps) < 1 or not 0 <= option_cost < 1:
+            raise ConfigurationError(
+                "hedge_option_extra_steps must be >= 1 and option_cost in [0, 1)."
+            )
 
         self.S0 = float(S0)
         self.K = float(K)
@@ -192,24 +216,50 @@ class HedgingEnv(gym.Env):
         self.observation_mode = observation_mode
         self._obs_indices = self._OBS_MODES[observation_mode]
 
+        self.pricing = pricing
+        self.hedge_option = bool(hedge_option)
+        self.hedge_option_extra_steps = int(hedge_option_extra_steps)
+        self.option_cost = float(option_cost)
+
         self._seed = seed
         self._first_reset = True
         self.state: EpisodeState | None = None
         # Per-episode caches, filled in reset(): index = step number 0..T.
         self._option_values: np.ndarray = np.empty(0)
         self._bs_deltas: np.ndarray = np.empty(0)
+        self._model_deltas: np.ndarray = np.empty(0)
+        self._vols: np.ndarray = np.empty(0)
+        self._last_variance_path: np.ndarray | None = None
+        # Hedge-option caches (only filled when hedge_option=True).
+        self._greeks: dict[str, np.ndarray] = {}
 
+        # With an option hedge the stock leg may go short: [-1, 1] shares.
+        self._obs_low_full = self._OBS_LOW.copy()
+        self._obs_high_full = self._OBS_HIGH.copy()
+        if self.hedge_option:
+            self._obs_low_full[5] = -1.0
         obs_idx = self._OBS_MODES[observation_mode]
+        low = self._obs_low_full[obs_idx]
+        high = self._obs_high_full[obs_idx]
+        if self.hedge_option:
+            # Extra features: option position, hedge-option delta.
+            low = np.concatenate([low, np.array([0.0, 0.0], dtype=np.float32)])
+            high = np.concatenate([high, np.array([2.0, 1.0], dtype=np.float32)])
         self.observation_space = spaces.Box(
-            low=self._OBS_LOW[obs_idx].copy(),
-            high=self._OBS_HIGH[obs_idx].copy(),
-            dtype=np.float32,
+            low=low.copy(), high=high.copy(), dtype=np.float32
         )
-        self.action_space = spaces.Box(
-            low=np.array([0.0], dtype=np.float32),
-            high=np.array([1.0], dtype=np.float32),
-            dtype=np.float32,
-        )
+        if self.hedge_option:
+            self.action_space = spaces.Box(
+                low=np.array([-1.0, 0.0], dtype=np.float32),
+                high=np.array([1.0, 2.0], dtype=np.float32),
+                dtype=np.float32,
+            )
+        else:
+            self.action_space = spaces.Box(
+                low=np.array([0.0], dtype=np.float32),
+                high=np.array([1.0], dtype=np.float32),
+                dtype=np.float32,
+            )
 
     # ------------------------------------------------------------------ #
     # Validation
@@ -356,21 +406,7 @@ class HedgingEnv(gym.Env):
         )
         price_path = self._generate_price_path(path_seed)
 
-        # One vectorised pass over all T+1 dates (replaces 2 scalar calls/step).
-        t_rem = (self.T - np.arange(self.T + 1)) * self.dt
-        self._option_values = np.asarray(
-            call_price(price_path, self.K, self.r, self.sigma, t_rem), dtype=float
-        )
-        self._bs_deltas = np.asarray(
-            call_delta(
-                price_path,
-                self.K,
-                self.r,
-                self.sigma,
-                np.maximum(t_rem, _MIN_TIME_FOR_DELTA),
-            ),
-            dtype=float,
-        )
+        self._price_episode(price_path)
 
         self.state = EpisodeState(
             price_path=price_path,
@@ -392,9 +428,8 @@ class HedgingEnv(gym.Env):
             "bs_delta": float(self._bs_deltas[0]),
             "hedge_pos": float(self.state.hedge_pos),
             "option_value": float(self.state.option_value),
-            "tau": float(self.state.T_remaining_years),
-            "sigma": float(self.sigma),
         }
+        reset_info.update(self._market_info())
         return self._build_obs(), reset_info
 
     def step(
@@ -406,20 +441,33 @@ class HedgingEnv(gym.Env):
             raise RuntimeError("Episode has finished; call reset().")
 
         a = np.asarray(action, dtype=float).reshape(-1)
-        if a.size != 1:
-            raise ValueError(f"Expected a scalar action, got shape {a.shape}.")
-        if not np.isfinite(a[0]):
-            raise ValueError(f"Action must be finite, got {a[0]!r}.")
-        target_hedge = float(np.clip(a[0], 0.0, 1.0))
+        n_act = 2 if self.hedge_option else 1
+        if a.size != n_act:
+            raise ValueError(
+                f"Expected a {'scalar' if n_act == 1 else '2-d'} action, "
+                f"got shape {a.shape}."
+            )
+        if not np.all(np.isfinite(a)):
+            raise ValueError(f"Action must be finite, got {a!r}.")
+        if self.hedge_option:
+            target_hedge = float(np.clip(a[0], -1.0, 1.0))
+            target_opt = float(np.clip(a[1], 0.0, 2.0))
+        else:
+            target_hedge = float(np.clip(a[0], 0.0, 1.0))
+            target_opt = 0.0
 
         S_prev = self.state.S
         option_value_prev = self.state.option_value
+        step_prev = self.state.step
+        H_prev = float(self._greeks["H"][step_prev]) if self.hedge_option else 0.0
 
         trade = target_hedge - self.state.hedge_pos
+        opt_trade = target_opt - self.state.option_pos
         cost = float(proportional_cost(trade, S_prev, self.kappa))
+        cost += self.option_cost * abs(opt_trade) * H_prev
         if self.cash_account:
             # Rebalance at S_prev from the cash account, then accrue interest.
-            self.state.cash -= trade * S_prev + cost
+            self.state.cash -= trade * S_prev + opt_trade * H_prev + cost
             interest = self.state.cash * self._growth
             self.state.cash += interest
             financing = -interest
@@ -431,6 +479,7 @@ class HedgingEnv(gym.Env):
             )
 
         self.state.hedge_pos = target_hedge
+        self.state.option_pos = target_opt
         self.state.step += 1
         S_next = self.state.S
         terminated = self.state.is_terminal
@@ -439,11 +488,15 @@ class HedgingEnv(gym.Env):
         option_value_next = float(self._option_values[self.state.step])
         self.state.option_value = option_value_next
 
+        H_next = float(self._greeks["H"][self.state.step]) if self.hedge_option else 0.0
         if terminated and self.liquidate_at_expiry:
             close_cost = float(proportional_cost(target_hedge, S_next, self.kappa))
+            close_cost += self.option_cost * target_opt * H_next
             cost += close_cost
             if self.cash_account:
-                self.state.cash += target_hedge * S_next - close_cost
+                self.state.cash += (
+                    target_hedge * S_next + target_opt * H_next - close_cost
+                )
 
         raw_pnl = (
             compute_step_reward(
@@ -454,6 +507,7 @@ class HedgingEnv(gym.Env):
                 S_next=S_next,
                 transaction_cost=cost,
             )
+            + target_opt * (H_next - H_prev)
             - financing
         )
         reward = raw_pnl - self.risk_aversion * raw_pnl * raw_pnl
@@ -516,7 +570,176 @@ class HedgingEnv(gym.Env):
             )
         else:
             raise ConfigurationError(f"Unknown market_model: {self.market_model!r}")
-        return sim.generate_path(self.T)
+        path = sim.generate_path(self.T)
+        self._last_variance_path = (
+            sim.last_variance_path if isinstance(sim, HestonSimulator) else None
+        )
+        return path
+
+    def _heston_params(self) -> dict[str, float]:
+        """Heston parameters with the same defaults as the simulator."""
+        kwargs = {
+            "v0": self.sigma**2,
+            "kappa": 2.0,
+            "theta": self.sigma**2,
+            "rho": -0.7,
+        }
+        kwargs.update(self.market_model_kwargs)
+        if "xi" not in self.market_model_kwargs:
+            kwargs["xi"] = min(
+                0.3, float(np.sqrt(2.0 * kwargs["kappa"] * kwargs["theta"]))
+            )
+        return kwargs
+
+    def _merton_params(self) -> dict[str, float]:
+        kwargs = {"lam": 1.0, "mu_J": -0.05, "sigma_J": 0.10}
+        kwargs.update(self.market_model_kwargs)
+        return kwargs
+
+    def _model_price(
+        self, S: np.ndarray, K: float, tau: np.ndarray, vol_state: np.ndarray
+    ) -> np.ndarray:
+        """Call price under the configured model.
+
+        ``vol_state`` is the Heston variance or, for GBM/Merton, the diffusion
+        volatility; it is bumped for vega.
+        """
+        if self.pricing == "model" and self.market_model == "heston":
+            p = self._heston_params()
+            return heston_call_price(
+                S, K, self.r, tau, vol_state, p["kappa"], p["theta"], p["xi"], p["rho"]
+            )
+        if self.pricing == "model" and self.market_model == "merton":
+            p = self._merton_params()
+            out = np.empty(np.broadcast(S, tau, vol_state).shape)
+            S_b, tau_b, v_b = np.broadcast_arrays(S, tau, vol_state)
+            for sig in np.unique(v_b):
+                m = v_b == sig
+                out[m] = merton_call_price(
+                    S_b[m],
+                    K,
+                    self.r,
+                    tau_b[m],
+                    float(sig),
+                    p["lam"],
+                    p["mu_J"],
+                    p["sigma_J"],
+                )
+            return out
+        return np.asarray(call_price(S, K, self.r, vol_state, tau), dtype=float)
+
+    def _fd_greeks(
+        self, S: np.ndarray, K: float, tau: np.ndarray, vol_state: np.ndarray
+    ) -> dict[str, np.ndarray]:
+        """Finite-difference delta, gamma and vega (w.r.t. ``vol_state``)."""
+        h = 1e-3 * S
+        hv = np.maximum(1e-3 * vol_state, 1e-6)
+        up = self._model_price(S + h, K, tau, vol_state)
+        mid = self._model_price(S, K, tau, vol_state)
+        dn = self._model_price(S - h, K, tau, vol_state)
+        vu = self._model_price(S, K, tau, vol_state + hv)
+        vd = self._model_price(S, K, tau, vol_state - hv)
+        return {
+            "price": mid,
+            "delta": np.clip((up - dn) / (2 * h), 0.0, 1.0),
+            "gamma": (up - 2 * mid + dn) / (h * h),
+            "vega": (vu - vd) / (2 * hv),
+        }
+
+    def _price_episode(self, price_path: np.ndarray) -> None:
+        """Mark the target option (and hedge option) on every date."""
+        t_rem = (self.T - np.arange(self.T + 1)) * self.dt
+        heston_model = self.pricing == "model" and self.market_model == "heston"
+        if heston_model:
+            assert self._last_variance_path is not None
+            var = np.maximum(self._last_variance_path, 1e-8)
+            vol_state = var
+            self._vols = np.sqrt(var)
+        else:
+            vol_state = np.full(self.T + 1, self.sigma)
+            self._vols = vol_state.copy()
+
+        if self.pricing == "bs" or self.market_model == "gbm":
+            # Legacy fast path: exact BS marks with the episode sigma.
+            self._option_values = np.asarray(
+                call_price(price_path, self.K, self.r, self.sigma, t_rem), dtype=float
+            )
+            self._bs_deltas = np.asarray(
+                call_delta(
+                    price_path,
+                    self.K,
+                    self.r,
+                    self.sigma,
+                    np.maximum(t_rem, _MIN_TIME_FOR_DELTA),
+                ),
+                dtype=float,
+            )
+            self._model_deltas = self._bs_deltas
+        else:
+            self._option_values = self._model_price(
+                price_path, self.K, t_rem, vol_state
+            )
+            self._option_values[-1] = max(price_path[-1] - self.K, 0.0)
+            # Practitioner BS delta at the current (observed) volatility.
+            self._bs_deltas = np.asarray(
+                call_delta(
+                    price_path,
+                    self.K,
+                    self.r,
+                    self._vols,
+                    np.maximum(t_rem, _MIN_TIME_FOR_DELTA),
+                ),
+                dtype=float,
+            )
+            if heston_model:
+                g = self._fd_greeks(
+                    price_path, self.K, np.maximum(t_rem, 1e-8), vol_state
+                )
+                self._model_deltas = g["delta"]
+            else:
+                p = self._merton_params()
+                self._model_deltas = merton_call_delta(
+                    price_path,
+                    self.K,
+                    self.r,
+                    np.maximum(t_rem, _MIN_TIME_FOR_DELTA),
+                    self.sigma,
+                    p["lam"],
+                    p["mu_J"],
+                    p["sigma_J"],
+                )
+            self._model_deltas[-1] = self._bs_deltas[-1]
+
+        self._greeks = {}
+        if self.hedge_option:
+            t_safe = np.maximum(t_rem, 1e-8)
+            c = self._fd_greeks(price_path, self.K, t_safe, vol_state)
+            h_tau = t_rem + self.hedge_option_extra_steps * self.dt
+            hg = self._fd_greeks(price_path, self.S0, h_tau, vol_state)
+            live = t_rem > 0
+            self._greeks = {
+                "C_gamma": np.where(live, c["gamma"], 0.0),
+                "C_vega": np.where(live, c["vega"], 0.0),
+                "H": hg["price"],
+                "H_delta": hg["delta"],
+                "H_gamma": hg["gamma"],
+                "H_vega": hg["vega"],
+            }
+
+    def _market_info(self) -> dict[str, Any]:
+        """Market-state fields shared by reset and step infos."""
+        assert self.state is not None
+        k = self.state.step
+        info: dict[str, Any] = {
+            "tau": float(self.state.T_remaining_years),
+            "sigma": float(self._vols[k]),
+            "model_delta": float(self._model_deltas[k]),
+            "option_pos": float(self.state.option_pos),
+        }
+        if self.hedge_option:
+            for key, arr in self._greeks.items():
+                info[key] = float(arr[k])
+        return info
 
     def _build_obs(self) -> np.ndarray:
         """Build the observation vector from the current episode state.
@@ -529,7 +752,7 @@ class HedgingEnv(gym.Env):
             [
                 self.state.S / self.S0,
                 self.state.time_remaining,
-                self.sigma,
+                self._vols[self.state.step],
                 self.r,
                 self.K / self.S0,
                 self.state.hedge_pos,
@@ -537,8 +760,16 @@ class HedgingEnv(gym.Env):
             ],
             dtype=np.float32,
         )
-        obs = np.clip(full_obs, self._OBS_LOW, self._OBS_HIGH)[self._obs_indices]
-        return obs
+        obs = np.clip(full_obs, self._obs_low_full, self._obs_high_full)[
+            self._obs_indices
+        ]
+        if self.hedge_option:
+            extra = np.array(
+                [self.state.option_pos, self._greeks["H_delta"][self.state.step]],
+                dtype=np.float32,
+            )
+            obs = np.concatenate([obs, np.clip(extra, [0.0, 0.0], [2.0, 1.0])])
+        return obs.astype(np.float32)
 
     def _build_info(self, cost: float, step_pnl: float) -> dict[str, Any]:
         """Per-step diagnostics (raw, un-shaped P&L)."""
@@ -553,9 +784,8 @@ class HedgingEnv(gym.Env):
             "step_pnl": step_pnl,
             "cumulative_pnl": self.state.cumulative_pnl,
             "cumulative_cost": self.state.cumulative_cost,
-            "tau": float(self.state.T_remaining_years),
-            "sigma": float(self.sigma),
         }
+        info.update(self._market_info())
         if self.state.is_terminal:
             info["terminal_pnl"] = self.state.cumulative_pnl
             info["total_cost"] = self.state.cumulative_cost

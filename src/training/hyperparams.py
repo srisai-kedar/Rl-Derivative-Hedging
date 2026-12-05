@@ -29,6 +29,10 @@ class EnvironmentConfig:
     market_model: str = "gbm"
     market_model_kwargs: dict = field(default_factory=dict)
     observation_mode: str = "full"
+    pricing: str = "model"
+    hedge_option: bool = False
+    hedge_option_extra_steps: int = 30
+    option_cost: float = 0.01
 
     def as_dict(self) -> dict[str, Any]:
         """Return environment parameters suitable for ``HedgingEnv(**kwargs)``."""
@@ -50,6 +54,10 @@ class EnvironmentConfig:
             "market_model": self.market_model,
             "market_model_kwargs": dict(self.market_model_kwargs),
             "observation_mode": self.observation_mode,
+            "pricing": self.pricing,
+            "hedge_option": self.hedge_option,
+            "hedge_option_extra_steps": self.hedge_option_extra_steps,
+            "option_cost": self.option_cost,
         }
 
 

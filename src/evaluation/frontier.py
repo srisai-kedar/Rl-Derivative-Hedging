@@ -15,7 +15,7 @@ import plotly.graph_objects as go
 
 from src.evaluation.metrics import compute_cvar
 
-# Categorical slots 1-5 of the validated light palette, fixed order.
+# Categorical slots 1-8 of the validated light palette, fixed order.
 FAMILY_STYLE: dict[str, dict[str, str]] = {
     "sac": {"label": "SAC (RL)", "color": "#257de0", "symbol": "circle"},
     "deep_hedge": {"label": "Deep hedging", "color": "#f47230", "symbol": "diamond"},
@@ -26,14 +26,43 @@ FAMILY_STYLE: dict[str, dict[str, str]] = {
     },
     "bs_delta": {"label": "BS delta", "color": "#f2a600", "symbol": "star"},
     "zero_hedge": {"label": "No hedge", "color": "#ee7fac", "symbol": "x"},
+    "model_delta": {
+        "label": "Model delta",
+        "color": "#008a17",
+        "symbol": "triangle-up",
+    },
+    "greek_option": {
+        "label": "Delta-vega / delta-gamma (stock + option)",
+        "color": "#6a4ce2",
+        "symbol": "hexagon",
+    },
+    "deep_hedge_option": {
+        "label": "Deep hedging (stock + option)",
+        "color": "#ec4647",
+        "symbol": "diamond-wide",
+    },
 }
-_PREFIXES = {"rl": "sac", "dh": "deep_hedge", "ww": "whalley_wilmott"}
+_PREFIXES = {
+    "rl": "sac",
+    "dh": "deep_hedge",
+    "dh2": "deep_hedge_option",
+    "ww": "whalley_wilmott",
+}
+# Families whose points are one policy at several risk-aversion settings.
+_SWEEP_FAMILIES = {"sac", "deep_hedge", "deep_hedge_option", "whalley_wilmott"}
+_EXACT = {
+    "bs_delta": "bs_delta",
+    "zero_hedge": "zero_hedge",
+    "model_delta": "model_delta",
+    "delta_gamma": "greek_option",
+    "delta_vega": "greek_option",
+}
 
 
 def family_of(agent_type: str) -> str:
     """Map an ``agent_type`` such as ``ww_g1`` or ``rl_ra0.3`` to its family."""
-    if agent_type in ("bs_delta", "zero_hedge"):
-        return agent_type
+    if agent_type in _EXACT:
+        return _EXACT[agent_type]
     return _PREFIXES.get(agent_type.split("_", 1)[0], "other")
 
 
@@ -96,7 +125,9 @@ def plot_frontier(
             go.Scatter(
                 x=sub["mean_cost"],
                 y=sub[risk_col],
-                mode="lines+markers" if len(sub) > 1 else "markers",
+                mode="lines+markers"
+                if len(sub) > 1 and family in _SWEEP_FAMILIES
+                else "markers",
                 name=style["label"],
                 line={"color": style["color"], "width": 2},
                 marker={

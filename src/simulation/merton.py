@@ -26,10 +26,9 @@ where Y_i ~ N(mu_J, sigma_J^2) are iid log jump sizes.
 
 Information / pricing convention
 ---------------------------------
-Options are marked with Black-Scholes at the GBM sigma passed to the
-environment (identical convention to HestonSimulator — see that module's
-docstring for the rationale).  The telescoping P&L identity remains valid
-under the environment's own BS marks.
+With ``pricing="model"`` (default) HedgingEnv marks options with the Merton
+series price (``src/finance/merton.py``); ``pricing="bs"`` keeps the legacy
+Black-Scholes marks at the GBM sigma.
 """
 
 from __future__ import annotations

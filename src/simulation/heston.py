@@ -19,13 +19,11 @@ where (Z_S, Z_v) are correlated standard normals with correlation rho.
 
 Information / pricing convention
 ---------------------------------
-The hedger observes the *Black-Scholes implied sigma* that the environment
-was initialised with (or randomised with), **not** the true instantaneous
-variance sqrt(v_t).  Options are marked to market using Black-Scholes with
-that fixed sigma.  This is a deliberate modelling choice: in practice the
-hedger cannot perfectly observe the true vol process, and a consistent BS
-marking convention lets the telescoping P&L identity remain valid under the
-environment's own marks.
+With ``pricing="model"`` (default) HedgingEnv marks options with the Heston
+price at the current variance ``v_t`` (``src/finance/heston.py``) and the
+hedger observes ``sqrt(v_t)``. ``pricing="bs"`` keeps the legacy convention:
+Black-Scholes marks at the fixed sigma the environment was initialised with,
+and the hedger does not see ``v_t``.
 
 Feller condition:  2 * kappa * theta >= xi^2  guarantees v > 0 a.s. in
 continuous time.  The HedgingEnv derives an omitted default ``xi`` as

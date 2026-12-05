@@ -263,3 +263,80 @@ Paired bootstrap 95% CIs against BS delta (5,000 resamples, same seeds):
   known sigma, where WW is close to optimal. The interesting tests for learned
   hedgers are model misspecification (Heston, jumps) and real data, which are
   the next steps.
+
+## Model-consistent pricing and option hedging (2026-12-05)
+
+### What changed
+
+Earlier Heston and Merton runs (E6) marked the option with Black-Scholes at a
+fixed sigma, so part of the measured P&L was a mismatch between the price path
+and the mark rather than hedging error. Now:
+
+- **Heston** options are priced by Fourier inversion (Lewis formula,
+  `src/finance/heston.py`) at the current variance `v_t`; **Merton** options by
+  the Poisson-weighted Black-Scholes series (`src/finance/merton.py`). Both are
+  checked against Black-Scholes limits and Monte Carlo
+  (`tests/test_model_pricing.py`).
+- `HedgingEnv(pricing="model")` (default) uses these marks and exposes
+  `model_delta`; `pricing="bs"` restores the legacy marks. GBM is unchanged.
+- `hedge_option=True` adds a second instrument: an ATM call with 60 days to
+  expiry at the start, traded at 1% of its premium. The action becomes
+  `(shares, options)`.
+- New baselines: model delta, delta-gamma and delta-vega
+  (`src/baselines/greek_hedges.py`). Deep hedging now trains on a fixed set of
+  16,384 model-priced paths and can use the option.
+
+### Results
+
+1,000 shared-seed episodes per policy, `mu = 0.10`, stock cost 0.1%, option
+cost 1% of premium. Heston: `kappa=2, theta=v0=0.04, xi=0.5, rho=-0.7`.
+Merton: `lam=1, mu_J=-0.05, sigma_J=0.10, sigma=0.20`. Reproduce with
+`make model-hedging`; outputs in `results/model_hedging/` (git-ignored).
+
+| Policy | Heston std | Heston CVaR 95% | Heston cost | Merton std | Merton CVaR 95% | Merton cost |
+|---|---:|---:|---:|---:|---:|---:|
+| BS delta (current vol) | 0.692 | -1.951 | 0.291 | 1.632 | -6.343 | 0.281 |
+| Model delta | 0.768 | -2.096 | 0.294 | 1.629 | -6.354 | 0.277 |
+| WW band, γ=10 | 0.720 | -1.901 | 0.224 | 1.624 | -6.151 | 0.214 |
+| Deep hedging, stock only, CVaR | 0.684 | -1.902 | 0.250 | 1.571 | -5.983 | 0.246 |
+| Delta-gamma (stock + option) | 1.225 | -2.976 | 0.669 | 0.948 | -2.711 | 0.570 |
+| Delta-vega (stock + option) | 0.388 | -1.262 | 0.309 | 1.275 | -4.654 | 0.304 |
+| **Deep hedging, stock + option, MV λ=3** | **0.363** | -0.937 | 0.196 | **0.410** | -1.063 | **0.206** |
+| **Deep hedging, stock + option, CVaR** | 0.408 | **-0.789** | **0.170** | 0.424 | **-0.860** | 0.226 |
+| No hedge | 4.079 | -10.594 | 0.000 | 5.198 | -15.276 | 0.000 |
+
+![Heston frontier](docs/figures/heston_frontier_cvar.png)
+
+![Merton frontier](docs/figures/merton_frontier_cvar.png)
+
+Paired bootstrap 95% CIs (5,000 resamples, same seeds) for the deep hedger
+with the option (CVaR objective) minus the best classical policy:
+
+| Model | Versus | Δ std | Δ CVaR 95% | Δ cost |
+|---|---|---|---|---|
+| Heston | delta-vega | +0.020 [-0.005, 0.043] | +0.474 [0.371, 0.578] | -0.140 [-0.145, -0.134] |
+| Heston | BS delta | -0.285 [-0.325, -0.246] | +1.163 [1.006, 1.337] | -0.121 [-0.124, -0.118] |
+| Merton | delta-vega | -0.851 [-1.114, -0.558] | +3.794 [2.613, 4.938] | -0.078 [-0.084, -0.072] |
+| Merton | BS delta | -1.208 [-1.491, -0.908] | +5.483 [3.958, 6.788] | -0.055 [-0.060, -0.049] |
+
+(Positive Δ CVaR means a smaller expected loss in the worst 5% of episodes.)
+
+### Interpretation
+
+- **Stock-only hedging cannot remove volatility or jump risk.** Under Heston
+  and Merton every stock-only policy, learned or analytical, sits at about the
+  same risk. The model delta is no better than the BS delta at the current
+  volatility; under Heston with `rho = -0.7` it is slightly worse, a known
+  effect (the minimum-variance delta differs from the model delta).
+- **The option hedge matters, and learning how to use it matters more.**
+  Under Heston, delta-vega cuts std from 0.69 to 0.39, and the deep hedger with
+  the same two instruments matches that spread while cutting the 95% CVaR loss
+  by a further 38% (-1.26 to -0.79) and cost by 45% (0.31 to 0.17).
+- **Under jumps the learned hedger wins by a wide margin.** Greek hedges are
+  local and cannot anticipate a jump; delta-gamma helps but trades
+  expensively. The deep hedger with the option cuts the Merton 95% CVaR loss
+  from 6.34 (BS delta) and 4.65 (delta-vega) to 0.86, with lower cost.
+- **Caveats:** one training seed per deep hedger; parameters are known to the
+  pricer (no calibration error); volatility and jump risk are unpriced; the
+  hedge option is marked at model value with a flat 1% cost. Real-data
+  backtesting is the next step.

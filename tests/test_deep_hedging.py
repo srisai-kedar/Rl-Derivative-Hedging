@@ -16,6 +16,7 @@ from src.training.deep_hedging import (
     risk_loss,
     save_deep_hedger,
     simulate_batch,
+    simulate_model_batch,
     train_deep_hedger,
 )
 from src.training.hyperparams import EnvironmentConfig
@@ -41,8 +42,8 @@ def test_pathwise_pnl_matches_environment(env_cfg, liquidate):
         batch = {
             "S": env.state.price_path[None, :],
             "C": env._option_values[None, :],
-            "delta": env._bs_deltas[None, :],
-            "sigma": np.array([env.sigma]),
+            "delta": env._model_deltas[None, :],
+            "vol": env._vols[None, :],
         }
         with torch.no_grad():
             pnl = float(pathwise_pnl(model, env_cfg, batch)[0])
@@ -65,7 +66,7 @@ def test_short_training_reduces_loss(env_cfg, objective):
     assert np.mean(history[-5:]) < np.mean(history[:5])
     policy = DeepHedgePolicy(model, env_cfg.K, env_cfg.T, env_cfg.dt, "dh")
     infos = [
-        {"S": s, "tau": 0.05, "sigma": 0.2, "hedge_pos": 0.3, "bs_delta": 0.5}
+        {"S": s, "tau": 0.05, "sigma": 0.2, "hedge_pos": 0.3, "model_delta": 0.5}
         for s in (80.0, 100.0, 120.0)
     ]
     out = policy.predict_batch(np.zeros((3, 7)), infos)
@@ -96,6 +97,32 @@ def test_config_and_env_validation(env_cfg):
     with pytest.raises(ValueError):
         train_deep_hedger(legacy, DeepHedgeConfig(n_iters=1))
     with pytest.raises(ValueError):
-        train_deep_hedger(
-            EnvironmentConfig(market_model="heston"), DeepHedgeConfig(n_iters=1)
+        simulate_model_batch(
+            EnvironmentConfig(randomise_params=True, market_model="heston"),
+            4,
+            np.random.default_rng(0),
         )
+    with pytest.raises(ValueError):
+        simulate_model_batch(EnvironmentConfig(), 4, np.random.default_rng(0))
+
+
+@pytest.mark.parametrize("model", ["heston", "merton"])
+def test_model_dataset_matches_environment_marks(model):
+    kw = {"xi": 0.5} if model == "heston" else {}
+    cfg = EnvironmentConfig(
+        market_model=model, market_model_kwargs=kw, hedge_option=True
+    )
+    data = simulate_model_batch(cfg, 64, np.random.default_rng(0))
+    assert data["S"].shape == (64, cfg.T + 1) and "H" in data
+    assert np.all(np.isfinite(data["C"])) and np.all(np.isfinite(data["H"]))
+    assert np.allclose(data["C"][:, -1], np.maximum(data["S"][:, -1] - cfg.K, 0))
+    spec = DeepHedgeConfig(n_iters=15, batch_size=64)
+    net, hist = train_deep_hedger(cfg, spec, dataset=data)
+    assert net.hedge_option and np.isfinite(hist[-1])
+    pol = DeepHedgePolicy(net, cfg.K, cfg.T, cfg.dt, "dh2")
+    from src.envs.hedging_env import HedgingEnv
+
+    env = HedgingEnv(**cfg.as_dict())
+    obs, info = env.reset(seed=0)
+    act = pol.predict(obs, info)
+    assert np.shape(act) == (2,) and -1 <= act[0] <= 1 and 0 <= act[1] <= 2
