@@ -122,7 +122,13 @@ def test_merton_jump_frequency_and_compensated_drift():
 @pytest.mark.parametrize("market_model", ["gbm", "heston", "merton"])
 def test_market_model_pnl_identity_observation_containment_and_no_nans(market_model):
     """Every market model preserves accounting, bounds, and finite observations."""
-    env = HedgingEnv(T=30, kappa=0.002, market_model=market_model)
+    env = HedgingEnv(
+        T=30,
+        kappa=0.002,
+        market_model=market_model,
+        cash_account=False,
+        liquidate_at_expiry=False,
+    )
     obs, _ = env.reset(seed=7)
     actions = np.linspace(0.0, 1.0, env.T, dtype=np.float32)
     assert env.observation_space.contains(obs)

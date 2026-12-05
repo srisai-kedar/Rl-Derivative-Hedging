@@ -14,8 +14,14 @@ Design notes (changes relative to the original implementation)
 * **Vectorised pricing.** The whole GBM path is known at ``reset()``, so the
   option values and Black-Scholes deltas for all ``T + 1`` dates are computed
   in one NumPy call (O(T)) instead of two scalar SciPy calls per step.
-* **Optional realism switches** (all default to the legacy behaviour):
-  ``liquidate_at_expiry``, ``include_financing`` and ``risk_aversion``.
+* **Self-financing accounting (default).** The premium received for the
+  short call is held in a cash account that accrues the risk-free rate; stock
+  purchases and transaction costs are paid from it. Step P&L is the change in
+  ``cash + shares * S - C``, so holding stock no longer earns a free drift.
+  ``cash_account=False`` restores the legacy (premium-free, unfunded) P&L.
+* **Liquidation at expiry (default).** The closing trade is charged.
+* **Real-world drift.** Paths are simulated with drift ``mu`` (defaults to
+  ``r``); option marks always use the risk-neutral rate ``r``.
 """
 
 from __future__ import annotations
@@ -98,9 +104,15 @@ class HedgingEnv(gym.Env):
         If ``True``, the closing trade of the final stock position is charged
         at the expiry price (cost counted in ``transaction_cost``).
     include_financing:
-        If ``True``, the stock position is assumed funded at the risk-free
-        rate: ``r * dt * a * S_prev`` is deducted each step (reported in
-        ``info["financing_cost"]``, *not* in transaction cost).
+        Legacy-only switch (requires ``cash_account=False``): deducts
+        ``r * dt * a * S_prev`` each step without crediting the premium.
+    cash_account:
+        If ``True`` (default), use a self-financing cash account: it starts at
+        the option premium, pays for trades and costs, and grows at ``exp(r*dt)``
+        per step. Step interest is reported in ``info["financing_cost"]`` as a
+        negative cost (i.e. ``-interest``).
+    mu:
+        Real-world drift of the simulated underlying. ``None`` means ``r``.
     """
 
     OBS_KEYS: ClassVar[list[str]] = _OBS_KEYS
@@ -129,8 +141,10 @@ class HedgingEnv(gym.Env):
         sigma_range: tuple[float, float] = (0.10, 0.40),
         seed: int | None = None,
         risk_aversion: float = 0.0,
-        liquidate_at_expiry: bool = False,
+        liquidate_at_expiry: bool = True,
         include_financing: bool = False,
+        cash_account: bool = True,
+        mu: float | None = None,
         market_model: str = "gbm",
         market_model_kwargs: dict[str, Any] | None = None,
         observation_mode: str = "full",
@@ -141,6 +155,13 @@ class HedgingEnv(gym.Env):
             raise ConfigurationError(
                 f"market_model must be one of {sorted(_MARKET_MODELS)}, got {market_model!r}."
             )
+        if cash_account and include_financing:
+            raise ConfigurationError(
+                "include_financing is a legacy switch; it cannot be combined with "
+                "cash_account=True, which already finances the hedge."
+            )
+        if mu is not None and not math.isfinite(float(mu)):
+            raise ConfigurationError(f"mu must be finite (got {mu}).")
 
         self.S0 = float(S0)
         self.K = float(K)
@@ -155,6 +176,9 @@ class HedgingEnv(gym.Env):
         self.risk_aversion = float(risk_aversion)
         self.liquidate_at_expiry = liquidate_at_expiry
         self.include_financing = include_financing
+        self.cash_account = cash_account
+        self.mu = float(r) if mu is None else float(mu)
+        self._growth = math.exp(float(r) * float(dt)) - 1.0
         self.market_model = market_model
         self.market_model_kwargs = self._validate_market_model_kwargs(
             market_model, market_model_kwargs
@@ -361,6 +385,7 @@ class HedgingEnv(gym.Env):
             option_value=float(self._option_values[0]),
             cumulative_pnl=0.0,
             cumulative_cost=0.0,
+            cash=float(self._option_values[0]) if self.cash_account else 0.0,
         )
         reset_info = {
             "S": float(self.state.S),
@@ -390,9 +415,18 @@ class HedgingEnv(gym.Env):
 
         trade = target_hedge - self.state.hedge_pos
         cost = float(proportional_cost(trade, S_prev, self.kappa))
-        financing = (
-            self.r * self.dt * target_hedge * S_prev if self.include_financing else 0.0
-        )
+        if self.cash_account:
+            # Rebalance at S_prev from the cash account, then accrue interest.
+            self.state.cash -= trade * S_prev + cost
+            interest = self.state.cash * self._growth
+            self.state.cash += interest
+            financing = -interest
+        else:
+            financing = (
+                self.r * self.dt * target_hedge * S_prev
+                if self.include_financing
+                else 0.0
+            )
 
         self.state.hedge_pos = target_hedge
         self.state.step += 1
@@ -404,7 +438,10 @@ class HedgingEnv(gym.Env):
         self.state.option_value = option_value_next
 
         if terminated and self.liquidate_at_expiry:
-            cost += float(proportional_cost(target_hedge, S_next, self.kappa))
+            close_cost = float(proportional_cost(target_hedge, S_next, self.kappa))
+            cost += close_cost
+            if self.cash_account:
+                self.state.cash += target_hedge * S_next - close_cost
 
         raw_pnl = (
             compute_step_reward(
@@ -435,7 +472,7 @@ class HedgingEnv(gym.Env):
         """Generate a price path using the configured market model."""
         if self.market_model == "gbm":
             sim = GBMSimulator(
-                S0=self.S0, mu=self.r, sigma=self.sigma, dt=self.dt, seed=seed
+                S0=self.S0, mu=self.mu, sigma=self.sigma, dt=self.dt, seed=seed
             )
         elif self.market_model == "heston":
             # Defaults: v0=sigma^2, Heston kappa=2, theta=sigma^2,
@@ -454,7 +491,7 @@ class HedgingEnv(gym.Env):
                 )
             sim = HestonSimulator(  # type: ignore[assignment]
                 S0=self.S0,
-                mu=self.r,
+                mu=self.mu,
                 dt=self.dt,
                 seed=seed,
                 **kwargs,
@@ -469,7 +506,7 @@ class HedgingEnv(gym.Env):
             kwargs.update(self.market_model_kwargs)
             sim = MertonJumpDiffusionSimulator(  # type: ignore[assignment]
                 S0=self.S0,
-                mu=self.r,
+                mu=self.mu,
                 sigma=self.sigma,
                 dt=self.dt,
                 seed=seed,

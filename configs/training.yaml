@@ -10,9 +10,12 @@ environment:
   K: 100.0
   T: 30
   r: 0.05
+  mu: 0.10              # real-world drift of the underlying (pricing uses r)
   sigma: 0.20
   dt: 0.003968
   kappa: 0.001
+  cash_account: true     # self-financing: premium earns r, stock is funded
+  liquidate_at_expiry: true
   randomise_params: true
   sigma_range: [0.10, 0.40]
 
@@ -27,7 +30,7 @@ sac:
   learning_starts: 10_000
   batch_size: 512
   tau: 0.005
-  gamma: 0.99
+  gamma: 1.0            # finite 30-step horizon: optimise undiscounted terminal P&L
   train_freq: 1
   gradient_steps: 1
   ent_coef: "auto"
