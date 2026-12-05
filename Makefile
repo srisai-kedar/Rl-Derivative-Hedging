@@ -1,4 +1,4 @@
-.PHONY: install lint type test test-fast audit train eval dashboard frontier model-hedging
+.PHONY: install lint type test test-fast audit train eval dashboard frontier model-hedging real-data
 install:
 	pip install -r requirements.txt -r requirements-dev.txt hypothesis && pip install -e .
 lint:
@@ -22,3 +22,5 @@ frontier:
 model-hedging:
 	python -m experiments.model_hedging --models heston merton --n-episodes 1000 \
 		--output results/model_hedging
+real-data:
+	python -m experiments.real_data --output results/real_data

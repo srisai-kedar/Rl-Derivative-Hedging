@@ -275,3 +275,39 @@ def aggregate_run_metrics(
     return pd.DataFrame(
         {"mean": mean, "std": sd, "ci_lo": mean - half, "ci_hi": mean + half, "k": k}
     )
+
+
+def block_bootstrap_diff(
+    a: np.ndarray | Sequence[float],
+    b: np.ndarray | Sequence[float],
+    stat_fn: StatFn = stat_mean,
+    block: int = 6,
+    n_boot: int = 5_000,
+    alpha: float = 0.05,
+    seed: int = 0,
+) -> tuple[Interval, float]:
+    """Paired circular block bootstrap CI for ``stat(a) - stat(b)``.
+
+    For time-ordered, overlapping episodes (e.g. rolling historical windows)
+    whose outcomes are serially correlated. Resamples blocks of ``block``
+    consecutive episodes with wrap-around, using the same indices for ``a``
+    and ``b``. Returns the interval and a two-sided bootstrap p-value.
+    """
+    _check_args(n_boot, alpha)
+    xa, xb = _validate_1d(a, "a"), _validate_1d(b, "b")
+    if xa.shape != xb.shape:
+        raise ValueError(f"Paired samples must match: {xa.shape} vs {xb.shape}")
+    if block < 1:
+        raise ValueError(f"block must be >= 1, got {block}")
+    n = xa.size
+    n_blocks = int(np.ceil(n / block))
+    rng = np.random.default_rng(seed)
+    starts = rng.integers(0, n, size=(n_boot, n_blocks))
+    idx = ((starts[:, :, None] + np.arange(block)[None, None, :]) % n).reshape(
+        n_boot, -1
+    )[:, :n]
+    diff = stat_fn(xa[idx]) - stat_fn(xb[idx])
+    point = float(stat_fn(xa[None, :])[0] - stat_fn(xb[None, :])[0])
+    lo, hi = np.quantile(diff, [alpha / 2, 1 - alpha / 2])
+    p = 2.0 * min(float((diff <= 0).mean()), float((diff >= 0).mean()))
+    return Interval(point, float(lo), float(hi), alpha), max(min(p, 1.0), 1.0 / n_boot)

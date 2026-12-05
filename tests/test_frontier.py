@@ -47,3 +47,6 @@ def test_summarize_and_plot():
         fig = plot_frontier(table, risk_col=risk)
         assert isinstance(fig, go.Figure)
         assert len(fig.data) == 2
+        assert "lines" in fig.data[0].mode
+    loose = plot_frontier(table, connect=False)
+    assert all(trace.mode == "markers" for trace in loose.data)

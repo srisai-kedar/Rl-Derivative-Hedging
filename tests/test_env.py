@@ -11,7 +11,8 @@ from src.envs.reward import compute_step_reward, compute_terminal_reward
 @pytest.mark.parametrize(
     ("mode", "expected_keys"),
     [
-        ("full", HedgingEnv.OBS_KEYS),
+        ("full", HedgingEnv.OBS_KEYS[:7]),
+        ("full_rv", HedgingEnv.OBS_KEYS),
         (
             "no_greeks",
             ["price_ratio", "time_remaining", "r", "strike_ratio", "hedge_pos"],

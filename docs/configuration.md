@@ -53,6 +53,14 @@ The action is the target number of underlying shares held per option in
 `[0, 1]`; it is not a fraction of delta. `hedge_pos` uses the same
 shares-per-option unit.
 
+## Realized volatility
+
+`info["realized_vol"]` is an EWMA (lambda 0.94) of squared daily log returns,
+annualised, starting from the observed volatility on day 0, so it uses no
+future data. `HistoricalHedgingEnv` replaces it with the trailing 20-day
+close-to-close volatility from the full price history. Observation mode
+`full_rv` adds it as an 8th feature.
+
 ## Observation modes
 
 | Mode | Index list | Keys | Dimension |
@@ -61,6 +69,7 @@ shares-per-option unit.
 | `no_greeks` | `[0,1,3,4,5]` | price, time, rate, strike, hedge position | 5 |
 | `price_only` | `[0,1,5]` | price, time, hedge position | 3 |
 | `no_bs_delta` | `[0,1,2,3,4,5]` | full without BS delta | 6 |
+| `full_rv` | `[0,1,2,3,4,5,6,7]` | full plus realized volatility | 8 |
 | `no_bs_delta_no_sigma` | `[0,1,3,4,5]` | full without BS delta or sigma | 5 |
 
 Observation dimension must match the SAC model and VecNormalize statistics.
