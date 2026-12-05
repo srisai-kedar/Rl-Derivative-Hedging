@@ -29,6 +29,7 @@ class EpisodeState:
     # --- Mutable state (updated each step) ---
     step: int = 0
     hedge_pos: float = 0.0  # Shares held per option [0, 1]
+    option_pos: float = 0.0  # Hedge-option contracts held per target option
     option_value: float = 0.0  # Current BS call value
     cumulative_pnl: float = 0.0
     cumulative_cost: float = 0.0

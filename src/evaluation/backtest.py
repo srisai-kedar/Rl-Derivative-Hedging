@@ -251,11 +251,9 @@ def _run_single_episode(
     while not (terminated or truncated):
         prices.append(float(info["S"]))
         bs_deltas.append(float(info["bs_delta"]))
-        action = policy.predict(obs, info)
-        hedge_ratios.append(action)
-        obs, _, terminated, truncated, info = env.step(
-            np.array([action], dtype=np.float32)
-        )
+        action = np.atleast_1d(np.asarray(policy.predict(obs, info), dtype=np.float32))
+        hedge_ratios.append(float(action[0]))
+        obs, _, terminated, truncated, info = env.step(action)
         step_pnls.append(float(info["step_pnl"]))
         step_costs.append(float(info["transaction_cost"]))
     return EpisodeResult(
@@ -331,12 +329,16 @@ def _run_batched_policy_episodes(
                 prices[:, t] = [inf["S"] for inf in info_list]
                 bs_deltas[:, t] = [inf["bs_delta"] for inf in info_list]
 
-                actions = _predict_policy_batch(policy, obs_batch, info_list)
-                hedge_ratios[:, t] = actions
+                actions = np.asarray(
+                    _predict_policy_batch(policy, obs_batch, info_list),
+                    dtype=np.float32,
+                )
+                # 2-d actions (stock, hedge option): record the stock leg.
+                hedge_ratios[:, t] = actions if actions.ndim == 1 else actions[:, 0]
 
                 for j in range(B):
                     obs_j, _, _, _, inf_j = envs[j].step(
-                        np.array([actions[j]], dtype=np.float32)
+                        np.atleast_1d(actions[j]).astype(np.float32)
                     )
                     obs_batch[j] = obs_j
                     info_list[j] = inf_j

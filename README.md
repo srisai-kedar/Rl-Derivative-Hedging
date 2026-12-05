@@ -22,6 +22,16 @@ the P&L of the hedged short-option portfolio after costs.
 
 ## Key Results
 
+**Stochastic volatility and jumps (model-consistent pricing).** With the
+option marked under its own model and a 60-day ATM call available as a second
+instrument, a deep-hedging policy cuts the 95% CVaR loss versus Black-Scholes
+delta from 1.95 to 0.79 under Heston and from 6.34 to 0.86 under Merton jumps,
+at lower transaction cost, and beats delta-vega hedging on tail risk and cost
+in both. Details:
+[RESULTS.md](RESULTS.md#model-consistent-pricing-and-option-hedging-2026-12-05).
+
+![Merton frontier](docs/figures/merton_frontier_cvar.png)
+
 **Cost-versus-risk frontier (1,000 shared episodes, self-financing accounting).**
 A Whalley-Wilmott no-trade band and a deep-hedging policy trained pathwise on
 CVaR both cut transaction cost versus Black-Scholes delta (by 24% and 10%) at a
@@ -196,7 +206,17 @@ deep hedgers (`src/training/deep_hedging.py`) and Whalley-Wilmott bands
 (`src/baselines/whalley_wilmott.py`) on shared seeds, then writes
 `frontier.csv` and the frontier plots.
 
-### 6. Experiment framework
+### 6. Heston and Merton with an option hedge
+
+```bash
+make model-hedging
+```
+
+`experiments/model_hedging.py` prices the option under each model, trains
+deep hedgers with and without the hedge option, and compares them with BS
+delta, model delta, Whalley-Wilmott, delta-gamma and delta-vega hedges.
+
+### 7. Experiment framework
 
 ```bash
 python -m experiments.runner --experiment experiments/baseline_multiseed.yaml --dry-run
@@ -215,9 +235,9 @@ missing inputs.
 rl-derivative-hedging/
 |-- configs/              YAML training configuration
 |-- src/
-|   |-- finance/          Black-Scholes pricing, Greeks, transaction costs
+|   |-- finance/          Black-Scholes, Heston and Merton pricing, Greeks, costs
 |   |-- simulation/       GBM, Heston, and Merton price-path generators
-|   |-- baselines/        Whalley-Wilmott no-trade band
+|   |-- baselines/        Whalley-Wilmott band, model delta, delta-gamma/vega
 |   |-- envs/             Gymnasium hedging environment
 |   |-- training/         SAC training, deep hedging, env factory, callbacks, HPO
 |   |-- evaluation/       Backtest, metrics, robustness, Plotly charts
@@ -246,10 +266,12 @@ the constructor seed. See [ADR-0001](docs/adr/0001-seeding-contract.md).
 
 **Market-model convention:** `market_model="gbm"` remains the default and
 preserves the existing GBM behaviour. `heston` uses full-truncation Euler and
-`merton` uses an exact-conditional jump-diffusion step. In every model, option
-marks and `bs_delta` use Black-Scholes with the environment's configured
-`sigma`; the hedger does not observe Heston's instantaneous variance or Merton
-jump state. The environment's top-level `kappa` is the transaction-cost rate.
+`merton` uses an exact-conditional jump-diffusion step. With the default
+`pricing: model`, the option is marked with each model's own price (Heston by
+Fourier inversion at the current variance, Merton by its series formula) and
+`info["model_delta"]` carries the model delta; `pricing: bs` restores the
+legacy fixed-sigma Black-Scholes marks. `hedge_option: true` adds a 60-day ATM
+call as a second hedging instrument. The environment's top-level `kappa` is the transaction-cost rate.
 Heston's variance mean-reversion speed is configured separately, using the
 backward-compatible `market_model_kwargs["kappa"]` key. When Heston `xi` is
 omitted, the environment derives `min(0.3, sqrt(2*kappa*theta))` to satisfy

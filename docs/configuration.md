@@ -29,11 +29,25 @@ then applies its own keys.
 
 GBM is the default and preserves the published behavior. Heston uses
 full-truncation Euler variance dynamics; Merton uses a compensated jump-
-diffusion. In every market model, option values and `bs_delta` are
-Black-Scholes marks using the environment's configured (or randomized)
-`sigma`. The hedger does not receive Heston instantaneous variance or Merton
-jump state as hidden extra information. The top-level `kappa` is transaction
-cost; Heston mean reversion uses `market_model_kwargs.kappa`.
+diffusion.
+
+- `pricing: model` (default) marks the option with the market model's own
+  price: Black-Scholes for GBM, Heston by Fourier inversion
+  (`src/finance/heston.py`) at the current variance `v_t`, Merton by its
+  Poisson-weighted series (`src/finance/merton.py`). `info["model_delta"]` is
+  that model's delta. `bs_delta` and the observed `sigma` use the current
+  volatility (`sqrt(v_t)` under Heston). Jump and variance risk are assumed
+  unpriced, so the pricing measure uses the simulator's parameters.
+- `pricing: bs` restores the legacy marks: Black-Scholes at the configured
+  `sigma` in every model (results before 2026-12-05).
+- `hedge_option: false` adds a second hedging instrument when true: an ATM
+  call (strike `S0`) expiring `hedge_option_extra_steps: 30` steps after the
+  target option, traded at `option_cost: 0.01` of its premium. The action
+  becomes `(shares in [-1, 1], options in [0, 2])` and the observation gains
+  the option position and the hedge option's delta.
+
+The top-level `kappa` is transaction cost; Heston mean reversion uses
+`market_model_kwargs.kappa`.
 
 The action is the target number of underlying shares held per option in
 `[0, 1]`; it is not a fraction of delta. `hedge_pos` uses the same
