@@ -13,6 +13,11 @@ policies is signal. This module adds:
 * ``aggregate_run_metrics``   - mean / Student-t CI across independent
                                 *training* seeds (the dominant source of
                                 variance in RL, invisible to episode bootstraps).
+* ``paired_bootstrap_test``   - paired bootstrap CI plus a normal-approximation
+                                p-value that is not floored at ``1 / n_boot``
+                                (needed once a family of tests is corrected).
+* ``holm_adjust``             - Holm-Bonferroni step-down adjusted p-values,
+                                controlling the family-wise error rate.
 
 All CVaR/std definitions match ``src.evaluation.metrics`` (pandas linear-
 interpolated quantile, ``ddof=1``), which the tests assert.
@@ -311,3 +316,83 @@ def block_bootstrap_diff(
     lo, hi = np.quantile(diff, [alpha / 2, 1 - alpha / 2])
     p = 2.0 * min(float((diff <= 0).mean()), float((diff >= 0).mean()))
     return Interval(point, float(lo), float(hi), alpha), max(min(p, 1.0), 1.0 / n_boot)
+
+
+# --------------------------------------------------------------------------- #
+# Multiple testing
+# --------------------------------------------------------------------------- #
+def holm_adjust(p_values: np.ndarray | Sequence[float]) -> np.ndarray:
+    """Holm-Bonferroni adjusted p-values (strong family-wise error control).
+
+    Sort the ``m`` p-values ascending, multiply the ``k``-th smallest by
+    ``m - k`` (``k`` counted from 0), enforce monotonicity with a running
+    maximum and clip at 1. Rejecting every hypothesis whose adjusted p-value
+    is ``<= alpha`` keeps the probability of *any* false rejection in the
+    family at or below ``alpha``, with no independence assumption. NaNs are
+    passed through and excluded from ``m``.
+    """
+    p = np.asarray(p_values, dtype=float)
+    if p.ndim != 1:
+        raise ValueError(f"p_values must be 1-D, got shape {p.shape}")
+    finite = ~np.isnan(p)
+    if np.any((p[finite] < 0.0) | (p[finite] > 1.0)):
+        raise ValueError("p-values must lie in [0, 1]")
+    out = np.full_like(p, np.nan)
+    idx = np.flatnonzero(finite)
+    m = idx.size
+    if m == 0:
+        return out
+    order = idx[np.argsort(p[idx], kind="stable")]
+    scaled = p[order] * (m - np.arange(m))
+    out[order] = np.minimum(np.maximum.accumulate(scaled), 1.0)
+    return out
+
+
+def paired_bootstrap_test(
+    a: np.ndarray | Sequence[float],
+    b: np.ndarray | Sequence[float],
+    stat_fn: StatFn = stat_mean,
+    n_boot: int = 2_000,
+    alpha: float = 0.05,
+    seed: int = 0,
+) -> dict[str, float]:
+    """Paired bootstrap test of ``stat(a) == stat(b)``.
+
+    Returns the point difference, its percentile CI, the bootstrap standard
+    error and a two-sided p-value from the normal approximation
+    ``z = diff / se``. Unlike the replicate-counting p-value of
+    :func:`paired_bootstrap_diff`, this one is not floored at ``1 / n_boot``,
+    so it stays usable after a Holm correction over hundreds of tests.
+    """
+    _check_args(n_boot, alpha)
+    xa, xb = _validate_1d(a, "a"), _validate_1d(b, "b")
+    if xa.shape != xb.shape:
+        raise ValueError(f"Paired samples must match: {xa.shape} vs {xb.shape}")
+    point = float(stat_fn(xa[None, :])[0] - stat_fn(xb[None, :])[0])
+    dist = _boot_distribution([xa, xb], stat_fn, n_boot, seed)
+    diff = dist[0] - dist[1]
+    lo, hi = np.quantile(diff, [alpha / 2, 1 - alpha / 2])
+    se = float(diff.std(ddof=1))
+    if se > 0.0:
+        p = float(2.0 * sps.norm.sf(abs(point) / se))
+    else:
+        p = 1.0 if point == 0.0 else 0.0
+    return {"diff": point, "lo": float(lo), "hi": float(hi), "se": se, "p": p}
+
+
+def holm_columns(
+    df: pd.DataFrame, p_cols: Sequence[str], prefix: str = "p_holm_"
+) -> pd.DataFrame:
+    """Holm-adjust several p-value columns of a wide table as one family.
+
+    ``p_std`` becomes ``p_holm_std`` (with the default ``prefix``) etc.
+    """
+    if not p_cols:
+        return df.copy()
+    stacked = df[list(p_cols)].to_numpy(dtype=float)
+    adjusted = holm_adjust(stacked.ravel()).reshape(stacked.shape)
+    out = df.copy()
+    for j, col in enumerate(p_cols):
+        suffix = col[2:] if col.startswith("p_") else col
+        out[f"{prefix}{suffix}"] = adjusted[:, j]
+    return out

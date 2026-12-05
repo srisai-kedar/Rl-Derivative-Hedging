@@ -1,0 +1,16 @@
+agent_type,metric,better,worse,n.s.
+dh_cvar,cvar_95,10,0,26
+dh_cvar,mean_cost,30,0,6
+dh_cvar,std_pnl,6,14,16
+dh_mv3,cvar_95,5,0,31
+dh_mv3,mean_cost,30,0,6
+dh_mv3,std_pnl,3,15,18
+rl_ra3,cvar_95,1,18,17
+rl_ra3,mean_cost,30,0,6
+rl_ra3,std_pnl,0,32,4
+ww_g10,cvar_95,9,2,25
+ww_g10,mean_cost,30,0,6
+ww_g10,std_pnl,1,24,11
+ww_g100,cvar_95,10,0,26
+ww_g100,mean_cost,30,0,6
+ww_g100,std_pnl,3,9,24

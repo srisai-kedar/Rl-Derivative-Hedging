@@ -24,12 +24,26 @@ the P&L of the hedged short-option portfolio after costs.
 
 **Real data, out of sample.** Trained on 1999-2008 S&P 500 / VIX history and
 tested on 2009-2018, a deep hedger using the stock and a 60-day option cuts
-the 95% CVaR loss versus delta-vega hedging from 0.75 to 0.42 (versus 1.27 for
-BS delta) at 44% lower transaction cost, with block-bootstrap CIs excluding
-zero. The same network trained on simulated paths does not transfer. Details:
+the 95% CVaR loss to 0.47, versus 0.75 for delta-vega and 1.27 for BS delta,
+at 44% lower transaction cost than delta-vega. Both gains survive a Holm
+correction over all 72 paired block-bootstrap tests. Adding a realized-vol
+feature lowers the loss further, to 0.42, but that version's edge over
+delta-vega does not clear the Holm bar (adjusted p = 0.08). The same network
+trained on simulated paths does not transfer. Details:
 [RESULTS.md](RESULTS.md#real-data-backtest-sp-500-and-vix-2009-2018-out-of-sample-2026-12-05).
 
 ![Out-of-sample frontier](docs/figures/real_data_frontier_cvar.png)
+
+**Robustness, corrected for multiple testing.** Over a 6 x 6 grid of
+volatility (10-40%) and cost rate (0-1%), with 540 paired tests against BS
+delta Holm-corrected as one family, the CVaR-trained deep hedger and a
+Whalley-Wilmott band are never significantly worse on 95% CVaR. They beat BS
+delta on CVaR in 10 cells each, all at cost rates of 0.2% or more, and cut
+transaction cost in all 30 cells with non-zero costs. Risk-averse SAC is worse
+on P&L std in 32 of 36 cells. Details:
+[RESULTS.md](RESULTS.md#multiple-testing-and-reproducibility-2026-12-05).
+
+![Holm verdicts over the grid](docs/figures/robustness_holm_cvar.png)
 
 **Stochastic volatility and jumps (model-consistent pricing).** With the
 option marked under its own model and a 60-day ATM call available as a second
@@ -105,6 +119,25 @@ pip install -r requirements-dev.txt
 For reproducible runtime installs, use the hashed lockfile matching the Python
 minor version: `pip install -r requirements-py311.lock.txt` or
 `pip install -r requirements-py312.lock.txt`.
+
+## Reproduce every result
+
+```bash
+make reproduce
+```
+
+This downloads the trained SAC checkpoints from the
+[v1.0.0 release](https://github.com/srisai-kedar/Rl-Derivative-Hedging/releases/tag/v1.0.0)
+(skipped if they are already under `checkpoints/`), checks every file against
+the SHA-256 values in [`release/MANIFEST.json`](release/MANIFEST.json), then
+regenerates each headline table and compares it with
+[`reference_results/`](reference_results/). The steps are the SAC evaluation,
+the frontier, Heston/Merton, the real-data backtest and the Holm-corrected
+grid. Deep hedgers are retrained from fixed seeds, so on a CPU the full run
+can take an hour or more. On the same machine the regenerated tables are
+bit-identical to the reference. `make verify` re-runs only the comparison.
+To retrain SAC as well, use `python -m src.training.train --config
+configs/release/<run>.yaml` for each run.
 
 ## Configuration
 
@@ -205,7 +238,7 @@ objective, and a manifest.
 
 ```bash
 python -m src.training.deep_hedging --objective cvar --lam 0 --output results/dh_cvar.pt
-make frontier SAC="0=checkpoints/<run_lambda0> 3=checkpoints/<run_lambda3>"
+make frontier SAC="0=checkpoints/sac_p0_20261205_100650 3=checkpoints/sac_ra3_20261205_110303"
 ```
 
 `experiments/frontier.py` evaluates BS delta, no hedge, SAC checkpoints,
@@ -233,7 +266,19 @@ make real-data
 windows, trains deep hedgers on 1999-2008 (or on simulation) and tests every
 policy on 2009-2018 with `HistoricalHedgingEnv`.
 
-### 8. Experiment framework
+### 8. Holm-corrected robustness grid
+
+```bash
+make robustness-tests SAC="3=checkpoints/sac_ra3_20261205_110303"
+```
+
+`experiments/robustness_tests.py` runs every policy on shared seeds in each
+(sigma, kappa) cell and tests each one against BS delta on P&L std, 95% CVaR
+and mean cost with a paired bootstrap. It then Holm-adjusts all the p-values
+as one family (`src/evaluation/robustness.py`), and writes `tests.csv`,
+`counts.csv` and one verdict heatmap per metric.
+
+### 9. Experiment framework
 
 ```bash
 python -m experiments.runner --experiment experiments/baseline_multiseed.yaml --dry-run
@@ -250,7 +295,7 @@ missing inputs.
 
 ```text
 rl-derivative-hedging/
-|-- configs/              YAML training configuration
+|-- configs/              YAML training configuration (release/: the published runs)
 |-- src/
 |   |-- finance/          Black-Scholes, Heston and Merton pricing, Greeks, costs
 |   |-- simulation/       GBM, Heston, and Merton price-path generators
@@ -260,6 +305,10 @@ rl-derivative-hedging/
 |   |-- training/         SAC training, deep hedging, env factory, callbacks, HPO
 |   |-- evaluation/       Backtest, metrics, robustness, Plotly charts
 |   `-- dashboard/        Streamlit dashboard
+|-- experiments/          Frontier, model, real-data and robustness experiments
+|-- scripts/              Reproduce, release packaging, verified fetch, data build
+|-- reference_results/    Published summary tables that make reproduce checks
+|-- release/              MANIFEST.json: SHA-256 of every release artifact
 |-- tests/                Pytest suite with coverage gate
 |-- notebooks/            Mathematical exploration notebook
 |-- checkpoints/          Saved models and VecNormalize stats, git-ignored
@@ -324,6 +373,9 @@ Plotly keep the project Python-native while still supporting interactive charts.
 - Phase 4: evaluation and robustness pipeline
 - Phase 5: Streamlit dashboard
 - Phase 6: HPO, quality gates, documentation, and notebook polish
+- Phase 7: self-financing accounting, deep hedging and Whalley-Wilmott
+  baselines, Heston/Merton pricing with option hedges, a real-data backtest,
+  Holm-corrected tests, and a one-command reproduction from released checkpoints
 
 ## References
 

@@ -42,6 +42,7 @@ from src.evaluation.metrics import compute_cvar
 from src.evaluation.plots import save_figure
 from src.evaluation.uncertainty import (
     block_bootstrap_diff,
+    holm_columns,
     make_stat_cvar,
     stat_mean,
     stat_std,
@@ -167,7 +168,8 @@ def main() -> None:
                     f"p_{name}": p,
                 }
             rows.append(row)
-    pd.DataFrame(rows).to_csv(os.path.join(args.output, "paired_ci.csv"), index=False)
+    paired = holm_columns(pd.DataFrame(rows), ["p_std", "p_cvar_95", "p_cost"])
+    paired.to_csv(os.path.join(args.output, "paired_ci.csv"), index=False)
 
     # Worst historical episodes (crisis windows) per policy.
     crisis = (

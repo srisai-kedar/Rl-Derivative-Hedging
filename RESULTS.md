@@ -76,8 +76,8 @@ python -m src.training.train --config configs/training.yaml
 
 # Evaluate
 python -m src.evaluation.evaluate \
-    --checkpoint checkpoints/<your-run>/best_model.zip \
-    --vecnorm checkpoints/<your-run>/best_vecnorm.pkl \
+    --checkpoint checkpoints/sac_p0_20261205_100650/best_model.zip \
+    --vecnorm checkpoints/sac_p0_20261205_100650/best_vecnorm.pkl \
     --n-episodes 1000
 ```
 
@@ -383,17 +383,22 @@ Reproduce with `make real-data`; outputs in `results/real_data/` (git-ignored).
 
 ![Out-of-sample frontier](docs/figures/real_data_frontier_cvar.png)
 
-Block-bootstrap 95% CIs, deep hedger minus reference:
+Block-bootstrap 95% CIs, deep hedger minus reference. The last column is the
+Holm-adjusted p-value for Δ CVaR, with all 72 tests in `paired_ci.csv`
+(24 comparisons x 3 metrics) treated as one family:
 
-| Policy | Versus | Δ std | Δ CVaR 95% | Δ cost |
-|---|---|---|---|---|
-| Stock + option, 1999-2008 + RV | delta-vega | -0.010 [-0.045, 0.026] | +0.326 [0.101, 0.520] | -0.123 [-0.132, -0.114] |
-| Stock + option, 1999-2008 + RV | BS delta | -0.220 [-0.301, -0.135] | +0.844 [0.423, 1.120] | -0.112 [-0.118, -0.105] |
-| Stock + option, simulation | delta-vega | +0.235 [0.169, 0.301] | -0.663 [-0.865, -0.412] | -0.122 [-0.133, -0.111] |
-| Stock only, 1999-2008 + RV | BS delta | +0.021 [-0.045, 0.093] | +0.327 [0.015, 0.570] | -0.063 [-0.067, -0.060] |
-| Stock only, 1999-2008 | BS delta | +0.062 [-0.011, 0.148] | -0.064 [-0.340, 0.167] | -0.066 [-0.069, -0.063] |
+| Policy | Versus | Δ std | Δ CVaR 95% | Δ cost | Holm p (CVaR) |
+|---|---|---|---|---|---:|
+| Stock + option, 1999-2008 | delta-vega | -0.029 [-0.061, 0.003] | +0.277 [0.106, 0.440] | -0.123 [-0.131, -0.113] | 0.030 |
+| Stock + option, 1999-2008 + RV | delta-vega | -0.010 [-0.045, 0.026] | +0.326 [0.101, 0.520] | -0.123 [-0.132, -0.114] | 0.079 |
+| Stock + option, 1999-2008 + RV | BS delta | -0.220 [-0.301, -0.135] | +0.844 [0.423, 1.120] | -0.112 [-0.118, -0.105] | 0.014 |
+| Stock + option, simulation | delta-vega | +0.235 [0.169, 0.301] | -0.663 [-0.865, -0.412] | -0.122 [-0.133, -0.111] | 0.014 |
+| Stock only, 1999-2008 + RV | BS delta | +0.021 [-0.045, 0.093] | +0.327 [0.015, 0.570] | -0.063 [-0.067, -0.060] | 0.451 |
+| Stock only, 1999-2008 | BS delta | +0.062 [-0.011, 0.148] | -0.064 [-0.340, 0.167] | -0.066 [-0.069, -0.063] | 1.000 |
 
-(Positive Δ CVaR means a smaller loss in the worst 5% of episodes.)
+(Positive Δ CVaR means a smaller loss in the worst 5% of episodes. Every Δ cost
+above survives Holm with adjusted p = 0.014. That is the smallest value
+possible here: 5,000 replicates floor each raw p at 0.0002.)
 
 ### Interpretation
 
@@ -410,6 +415,11 @@ Block-bootstrap 95% CIs, deep hedger minus reference:
   stock-only hedging it turns a history-trained policy that merely matched BS
   delta into one with a 26% smaller CVaR loss at 23% lower cost. With the
   option available its effect is small and not significant.
+- **After a Holm correction (added later the same day),** the stock + option
+  hedger trained on 1999-2008 still beats delta-vega on CVaR (adjusted
+  p = 0.03) and on cost. The realized-vol variant's CVaR edge over delta-vega
+  (adjusted p = 0.08) and the stock-only realized-vol gain over BS delta
+  (0.45) are no longer significant. Read them as suggestive, not established.
 - **All policies earn a positive mean P&L** because the option is sold at VIX,
   which on average exceeded subsequent realized volatility (the variance risk
   premium); the comparison is about risk and cost, not that premium.
@@ -417,3 +427,73 @@ Block-bootstrap 95% CIs, deep hedger minus reference:
   quotes, so skew and term-structure effects are missing; adjusted index
   closes without dividends; a flat 2% rate; one training seed; overlapping
   test windows (handled with a block bootstrap).
+
+
+## Multiple testing and reproducibility (2026-12-05)
+
+### Holm-corrected robustness grid
+
+Earlier robustness tables reported point metrics per cell. With 36
+(sigma, kappa) cells, several policies and three metrics, some cells will
+look significant by chance. `experiments/robustness_tests.py` now:
+
+1. runs every policy on the same 500 seeds in each cell;
+2. tests each policy against BS delta on P&L std, 95% CVaR and mean cost with
+   a paired bootstrap (2,000 replicates, normal-approximation p-value, so
+   p-values are not floored at 1/2,000);
+3. Holm-adjusts all 540 p-values (36 cells x 5 policies x 3 metrics) as a
+   single family, controlling the family-wise error rate at 5%.
+
+Policies keep the parameters they were trained or built with: the deep
+hedgers were trained at kappa = 0.1% with sigma drawn from 10-40%, and the WW
+bands use kappa = 0.1%. Off-nominal cells therefore also test robustness to a
+misspecified cost rate.
+
+Cells where each policy is significantly better / worse / not different from
+BS delta, after Holm:
+
+| Policy | CVaR 95% | P&L std | Mean cost |
+|---|---|---|---|
+| Deep hedge, CVaR objective | 10 / 0 / 26 | 6 / 14 / 16 | 30 / 0 / 6 |
+| Deep hedge, mean-variance (λ = 3) | 5 / 0 / 31 | 3 / 15 / 18 | 30 / 0 / 6 |
+| Whalley-Wilmott, γ = 100 | 10 / 0 / 26 | 3 / 9 / 24 | 30 / 0 / 6 |
+| Whalley-Wilmott, γ = 10 | 9 / 2 / 25 | 1 / 24 / 11 | 30 / 0 / 6 |
+| SAC, risk aversion 3 | 1 / 18 / 17 | 0 / 32 / 4 | 30 / 0 / 6 |
+
+![Holm verdicts, CVaR](docs/figures/robustness_holm_cvar.png)
+
+(Each cell shows the CVaR difference versus BS delta; blue is a significant
+improvement after Holm, orange is a significant deterioration and gray is not
+significant. Mean-cost "n.s." cells are the six zero-cost cells, where every
+policy pays nothing.)
+
+**Interpretation**
+
+- The CVaR-trained deep hedger and the γ = 100 band are **never significantly
+  worse than BS delta on tail risk anywhere on the grid**. They are
+  significantly better in 10 cells each, all at cost rates of 0.2% or more,
+  where rebalancing every step is expensive. They cut transaction cost in
+  every cell with non-zero costs.
+- At low cost rates (0-0.1%) both trade a little P&L std for that saving.
+  That is the expected price of a no-trade region when trading is nearly
+  free.
+- Risk-averse SAC is significantly worse than BS delta on P&L std in 32 of 36
+  cells and on CVaR in 18. That confirms the frontier result: the
+  model-free RL policy is dominated.
+- The real-data paired tests are Holm-adjusted too (`paired_ci.csv`, columns
+  `p_holm_*`). That correction changes two step-4 claims; see the
+  Interpretation section of the real-data backtest above.
+
+### One-command reproduction
+
+- `make reproduce` fetches the v1.0.0 release artifacts if they are missing
+  and verifies each file's SHA-256 against `release/MANIFEST.json`. It then
+  regenerates every table in this file from 2026-12-05 onward and compares
+  them with `reference_results/` (`scripts/verify_results.py`, relative
+  tolerance 5%; text columns such as Holm verdicts must match exactly).
+- The SAC checkpoints are loaded, not retrained. Their training configs are
+  in `configs/release/`. Deep hedgers are retrained from fixed seeds.
+- `make release VERSION=vX.Y.Z` rebuilds the release. It writes a
+  deterministic tarball to `dist/`, the manifest, and the refreshed
+  reference tables.
+
