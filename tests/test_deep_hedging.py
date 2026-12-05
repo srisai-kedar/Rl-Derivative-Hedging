@@ -102,8 +102,12 @@ def test_config_and_env_validation(env_cfg):
             4,
             np.random.default_rng(0),
         )
-    with pytest.raises(ValueError):
-        simulate_model_batch(EnvironmentConfig(), 4, np.random.default_rng(0))
+    gbm = simulate_model_batch(
+        EnvironmentConfig(randomise_params=True, hedge_option=True),
+        4,
+        np.random.default_rng(0),
+    )
+    assert gbm["H"].shape == gbm["S"].shape and gbm["rv"].shape == gbm["S"].shape
 
 
 @pytest.mark.parametrize("model", ["heston", "merton"])

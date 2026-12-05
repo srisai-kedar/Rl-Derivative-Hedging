@@ -340,3 +340,80 @@ with the option (CVaR objective) minus the best classical policy:
   pricer (no calibration error); volatility and jump risk are unpriced; the
   hedge option is marked at model value with a flat 1% cost. Real-data
   backtesting is the next step.
+
+## Real-data backtest: S&P 500 and VIX, 2009-2018 out of sample (2026-12-05)
+
+### Setup
+
+- **Data:** S&P 500 index daily closes and CBOE VIX, 1999-2018
+  (`data/market/`, provenance in its README). SPY itself could not be
+  downloaded from the build environment; VIX is defined on the index, so the
+  pair is consistent.
+- **Episodes:** 30-trading-day windows rescaled to start at 100, hedging a
+  short 30-day ATM call. The option, and the 60-day ATM hedge option, are
+  marked with Black-Scholes at VIX / 100 on each date (flat implied-vol
+  surface). Flat 2% rate, stock cost 0.1%, option cost 1% of premium.
+- **Split:** deep hedgers train on the 2,464 windows that end by 2008-12-31
+  (including the 2008 crisis) or on simulated GBM paths. **Everything is
+  tested on 498 windows starting 2009-01-02 to 2018-11-14**, one every 5
+  trading days, which no hedger saw during training.
+- **Realized volatility:** trailing 20-day close-to-close volatility, available
+  to `rv_delta` (BS delta at realized vol) and to the `_rv` deep hedgers.
+- **Statistics:** test windows overlap, so paired CIs use a circular block
+  bootstrap (blocks of 6 windows, 5,000 resamples).
+
+Reproduce with `make real-data`; outputs in `results/real_data/` (git-ignored).
+
+### Results (test period 2009-2018)
+
+| Policy | Mean P&L | Std P&L | CVaR 95% | CVaR 99% | Mean cost |
+|---|---:|---:|---:|---:|---:|
+| BS delta (VIX) | 0.281 | 0.593 | -1.267 | -1.630 | 0.270 |
+| BS delta (realized vol) | 0.212 | 0.657 | -1.418 | -2.014 | 0.299 |
+| WW band, γ=10 | 0.362 | 0.662 | -1.425 | -1.857 | 0.201 |
+| Deep hedging, stock, trained on simulation | 0.329 | 0.635 | -1.425 | -1.815 | 0.250 |
+| Deep hedging, stock, trained on 1999-2008 | 0.309 | 0.656 | -1.332 | -1.867 | 0.205 |
+| Deep hedging, stock, 1999-2008 + realized vol | 0.354 | 0.614 | -0.940 | -1.438 | 0.207 |
+| Delta-gamma (stock + option) | -0.500 | 1.141 | -2.732 | -3.708 | 0.463 |
+| Delta-vega (stock + option) | 0.082 | 0.383 | -0.749 | -1.154 | 0.282 |
+| Deep hedging, stock + option, trained on simulation | -0.090 | 0.618 | -1.413 | -1.743 | 0.160 |
+| Deep hedging, stock + option, trained on 1999-2008 | 0.173 | 0.354 | -0.472 | -0.680 | 0.159 |
+| **Deep hedging, stock + option, 1999-2008 + realized vol** | 0.203 | 0.373 | **-0.424** | -0.730 | **0.159** |
+| No hedge | 0.095 | 2.754 | -6.798 | -10.983 | 0.000 |
+
+![Out-of-sample frontier](docs/figures/real_data_frontier_cvar.png)
+
+Block-bootstrap 95% CIs, deep hedger minus reference:
+
+| Policy | Versus | Δ std | Δ CVaR 95% | Δ cost |
+|---|---|---|---|---|
+| Stock + option, 1999-2008 + RV | delta-vega | -0.010 [-0.045, 0.026] | +0.326 [0.101, 0.520] | -0.123 [-0.132, -0.114] |
+| Stock + option, 1999-2008 + RV | BS delta | -0.220 [-0.301, -0.135] | +0.844 [0.423, 1.120] | -0.112 [-0.118, -0.105] |
+| Stock + option, simulation | delta-vega | +0.235 [0.169, 0.301] | -0.663 [-0.865, -0.412] | -0.122 [-0.133, -0.111] |
+| Stock only, 1999-2008 + RV | BS delta | +0.021 [-0.045, 0.093] | +0.327 [0.015, 0.570] | -0.063 [-0.067, -0.060] |
+| Stock only, 1999-2008 | BS delta | +0.062 [-0.011, 0.148] | -0.064 [-0.340, 0.167] | -0.066 [-0.069, -0.063] |
+
+(Positive Δ CVaR means a smaller loss in the worst 5% of episodes.)
+
+### Interpretation
+
+- **The result holds out of sample on real prices.** Trained only on
+  1999-2008, the deep hedger with the option has the same P&L spread as
+  delta-vega on 2009-2018, a 43% smaller 95% CVaR loss (0.42 versus 0.75) and
+  44% lower cost (0.159 versus 0.282). Against BS delta the CVaR loss falls by
+  two thirds.
+- **Simulation-trained hedgers do not transfer.** The deep hedger trained on
+  GBM paths is no better than BS delta on real data and, with the option, is
+  clearly worse than delta-vega. Training on history matters more than the
+  network.
+- **Realized volatility helps where the hedger has least information.** For
+  stock-only hedging it turns a history-trained policy that merely matched BS
+  delta into one with a 26% smaller CVaR loss at 23% lower cost. With the
+  option available its effect is small and not significant.
+- **All policies earn a positive mean P&L** because the option is sold at VIX,
+  which on average exceeded subsequent realized volatility (the variance risk
+  premium); the comparison is about risk and cost, not that premium.
+- **Caveats:** options are marked at VIX on a flat surface, not at traded
+  quotes, so skew and term-structure effects are missing; adjusted index
+  closes without dividends; a flat 2% rate; one training seed; overlapping
+  test windows (handled with a block bootstrap).

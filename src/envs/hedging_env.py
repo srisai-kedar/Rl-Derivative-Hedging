@@ -54,6 +54,7 @@ _OBS_KEYS = [
     "strike_ratio",
     "hedge_pos",
     "bs_delta",
+    "realized_vol",
 ]
 _OBS_MODE_INDICES = {
     "full": [0, 1, 2, 3, 4, 5, 6],
@@ -61,6 +62,7 @@ _OBS_MODE_INDICES = {
     "price_only": [0, 1, 5],
     "no_bs_delta": [0, 1, 2, 3, 4, 5],
     "no_bs_delta_no_sigma": [0, 1, 3, 4, 5],
+    "full_rv": [0, 1, 2, 3, 4, 5, 6, 7],
 }
 _OBS_KEYS_BY_MODE = {
     mode: [_OBS_KEYS[index] for index in indices]
@@ -68,7 +70,8 @@ _OBS_KEYS_BY_MODE = {
 }
 
 _MAX_SEED = np.iinfo(np.int32).max
-_MIN_TIME_FOR_DELTA = 1e-8  # avoids 0/0 in d1 at expiry; delta is a step there
+_MIN_TIME_FOR_DELTA = 1e-8
+_EWMA_LAMBDA = 0.94  # RiskMetrics decay for the in-episode realized-vol feature  # avoids 0/0 in d1 at expiry; delta is a step there
 
 
 class ConfigurationError(ValueError):
@@ -130,10 +133,10 @@ class HedgingEnv(gym.Env):
     OBS_KEYS_BY_MODE: ClassVar[dict[str, list[str]]] = _OBS_KEYS_BY_MODE
     _OBS_MODES = OBS_MODE_INDICES
     _OBS_LOW: ClassVar[np.ndarray] = np.array(
-        [0.0, 0.0, 0.01, 0.00, 0.5, 0.0, 0.0], dtype=np.float32
+        [0.0, 0.0, 0.01, 0.00, 0.5, 0.0, 0.0, 0.0], dtype=np.float32
     )
     _OBS_HIGH: ClassVar[np.ndarray] = np.array(
-        [5.0, 1.0, 1.00, 0.20, 2.0, 1.0, 1.0], dtype=np.float32
+        [5.0, 1.0, 1.00, 0.20, 2.0, 1.0, 1.0, 2.0], dtype=np.float32
     )
 
     metadata: ClassVar[dict[str, list[str]]] = {"render_modes": []}
@@ -229,6 +232,7 @@ class HedgingEnv(gym.Env):
         self._bs_deltas: np.ndarray = np.empty(0)
         self._model_deltas: np.ndarray = np.empty(0)
         self._vols: np.ndarray = np.empty(0)
+        self._realized_vols: np.ndarray = np.empty(0)
         self._last_variance_path: np.ndarray | None = None
         # Hedge-option caches (only filled when hedge_option=True).
         self._greeks: dict[str, np.ndarray] = {}
@@ -710,21 +714,43 @@ class HedgingEnv(gym.Env):
                 )
             self._model_deltas[-1] = self._bs_deltas[-1]
 
+        self._realized_vols = self._realized_vol_path(price_path)
+
+        self._price_hedge_option(price_path, t_rem, vol_state)
+
+    def _price_hedge_option(
+        self, price_path: np.ndarray, t_rem: np.ndarray, vol_state: np.ndarray
+    ) -> None:
+        """Greeks of the target and the hedge option (only with hedge_option)."""
         self._greeks = {}
-        if self.hedge_option:
-            t_safe = np.maximum(t_rem, 1e-8)
-            c = self._fd_greeks(price_path, self.K, t_safe, vol_state)
-            h_tau = t_rem + self.hedge_option_extra_steps * self.dt
-            hg = self._fd_greeks(price_path, self.S0, h_tau, vol_state)
-            live = t_rem > 0
-            self._greeks = {
-                "C_gamma": np.where(live, c["gamma"], 0.0),
-                "C_vega": np.where(live, c["vega"], 0.0),
-                "H": hg["price"],
-                "H_delta": hg["delta"],
-                "H_gamma": hg["gamma"],
-                "H_vega": hg["vega"],
-            }
+        if not self.hedge_option:
+            return
+        t_safe = np.maximum(t_rem, 1e-8)
+        c = self._fd_greeks(price_path, self.K, t_safe, vol_state)
+        h_tau = t_rem + self.hedge_option_extra_steps * self.dt
+        hg = self._fd_greeks(price_path, self.S0, h_tau, vol_state)
+        live = t_rem > 0
+        self._greeks = {
+            "C_gamma": np.where(live, c["gamma"], 0.0),
+            "C_vega": np.where(live, c["vega"], 0.0),
+            "H": hg["price"],
+            "H_delta": hg["delta"],
+            "H_gamma": hg["gamma"],
+            "H_vega": hg["vega"],
+        }
+
+    def _realized_vol_path(self, price_path: np.ndarray) -> np.ndarray:
+        """EWMA realized volatility seen on each date (no look-ahead).
+
+        Starts at the observed volatility on day 0 and updates with each
+        day's squared log return, annualised with ``1 / dt``.
+        """
+        r2 = np.diff(np.log(price_path)) ** 2 / self.dt
+        var = np.empty(self.T + 1)
+        var[0] = float(self._vols[0]) ** 2
+        for t in range(self.T):
+            var[t + 1] = _EWMA_LAMBDA * var[t] + (1.0 - _EWMA_LAMBDA) * r2[t]
+        return np.sqrt(var)
 
     def _market_info(self) -> dict[str, Any]:
         """Market-state fields shared by reset and step infos."""
@@ -734,6 +760,7 @@ class HedgingEnv(gym.Env):
             "tau": float(self.state.T_remaining_years),
             "sigma": float(self._vols[k]),
             "model_delta": float(self._model_deltas[k]),
+            "realized_vol": float(self._realized_vols[k]),
             "option_pos": float(self.state.option_pos),
         }
         if self.hedge_option:
@@ -744,7 +771,7 @@ class HedgingEnv(gym.Env):
     def _build_obs(self) -> np.ndarray:
         """Build the observation vector from the current episode state.
 
-        The full 7-d feature vector is constructed first, then sliced
+        The full 8-d feature vector is constructed first, then sliced
         according to ``self.observation_mode``.
         """
         assert self.state is not None  # internal invariant, not user input
@@ -757,6 +784,7 @@ class HedgingEnv(gym.Env):
                 self.K / self.S0,
                 self.state.hedge_pos,
                 self._bs_deltas[self.state.step],
+                self._realized_vols[self.state.step],
             ],
             dtype=np.float32,
         )

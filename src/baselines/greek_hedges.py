@@ -64,3 +64,25 @@ class DeltaVegaPolicy(_OptionGreekPolicy):
 
     name = "delta_vega"
     greek = "vega"
+
+
+class RealizedVolDeltaPolicy:
+    """Black-Scholes delta evaluated at trailing realized volatility."""
+
+    name = "rv_delta"
+
+    def __init__(self, K: float, r: float) -> None:
+        self.K = float(K)
+        self.r = float(r)
+
+    def predict_batch(self, obs_batch: np.ndarray, infos: list[dict]) -> np.ndarray:
+        from src.finance.black_scholes import call_delta
+
+        S = np.array([i["S"] for i in infos], dtype=float)
+        tau = np.maximum(np.array([i["tau"] for i in infos], dtype=float), 1e-8)
+        rv = np.maximum(np.array([i["realized_vol"] for i in infos], dtype=float), 1e-4)
+        d = np.asarray(call_delta(S, self.K, self.r, rv, tau), dtype=np.float32)
+        return np.clip(d, 0.0, 1.0)
+
+    def predict(self, obs: np.ndarray, info: dict) -> float:
+        return float(self.predict_batch(obs[np.newaxis, :], [info])[0])

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import ClassVar, Protocol, runtime_checkable
 
@@ -289,6 +290,7 @@ def _run_batched_policy_episodes(
     seeds: list[int],
     batch_size: int = 128,
     show_progress: bool = True,
+    env_factory: Callable[[], HedgingEnv] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Run episodes in lock-step batches across environments and return (episode_df, step_df)."""
     n_episodes = len(seeds)
@@ -306,7 +308,8 @@ def _run_batched_policy_episodes(
         B = len(chunk_seeds)
         chunk_ep_ids = np.arange(start_idx, start_idx + B, dtype=np.int64)
 
-        envs = [HedgingEnv(**env_config.as_dict()) for _ in range(B)]
+        make_env = env_factory or (lambda: HedgingEnv(**env_config.as_dict()))
+        envs = [make_env() for _ in range(B)]
         try:
             obs_list = []
             info_list = []
@@ -399,6 +402,7 @@ def _run_backtest_legacy(
     n_episodes: int,
     show_progress: bool = True,
     seed_offset: int = 0,
+    env_factory: Callable[[], HedgingEnv] | None = None,
 ) -> BacktestResults:
     """Legacy sequential backtester (reference implementation)."""
     if n_episodes <= 0:
@@ -406,7 +410,7 @@ def _run_backtest_legacy(
     all_results: list[EpisodeResult] = []
     seeds = list(range(seed_offset, seed_offset + n_episodes))
     for policy in policies:
-        env = HedgingEnv(**env_config.as_dict())
+        env = env_factory() if env_factory else HedgingEnv(**env_config.as_dict())
         logger.info(
             "Running %s episodes for policy: %s (legacy)", n_episodes, policy.name
         )
@@ -431,6 +435,7 @@ def run_backtest(
     batch_size: int = 128,
     legacy: bool = False,
     seed_offset: int = 0,
+    env_factory: Callable[[], HedgingEnv] | None = None,
 ) -> BacktestResults:
     """Run all policies on identical seed-indexed price paths.
 
@@ -450,6 +455,10 @@ def run_backtest(
         If True, run the legacy sequential backtester.
     seed_offset:
         First shared episode seed; the default preserves seeds ``0..n-1``.
+    env_factory:
+        Optional zero-argument constructor for the environment (e.g. a
+        ``HistoricalHedgingEnv`` bound to market windows). Defaults to
+        ``HedgingEnv(**env_config.as_dict())``.
     """
     if n_episodes <= 0:
         raise ValueError("n_episodes must be positive")
@@ -460,6 +469,7 @@ def run_backtest(
             n_episodes,
             show_progress=show_progress,
             seed_offset=seed_offset,
+            env_factory=env_factory,
         )
 
     seeds = list(range(seed_offset, seed_offset + n_episodes))
@@ -476,6 +486,7 @@ def run_backtest(
             seeds=seeds,
             batch_size=batch_size,
             show_progress=show_progress,
+            env_factory=env_factory,
         )
         ep_dfs.append(policy_ep_df)
         step_dfs.append(policy_step_df)

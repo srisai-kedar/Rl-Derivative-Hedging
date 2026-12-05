@@ -29,6 +29,7 @@ import numpy as np
 import torch
 from torch import nn
 
+from src.data.market import MarketWindows
 from src.finance.black_scholes import call_delta, call_price
 from src.training.hyperparams import EnvironmentConfig, load_config
 
@@ -51,6 +52,7 @@ class DeepHedgeConfig:
     hidden: int = 64
     seed: int = 0
     n_paths: int = 16384  # fixed dataset size for Heston/Merton (priced once)
+    realized_vol: bool = False  # add the realized-vol feature
 
     def __post_init__(self) -> None:
         if self.objective not in {"mean_variance", "cvar"}:
@@ -62,10 +64,13 @@ class DeepHedgeConfig:
 class HedgeNet(nn.Module):
     """Time-shared feed-forward hedging network."""
 
-    def __init__(self, hidden: int = 64, hedge_option: bool = False) -> None:
+    def __init__(
+        self, hidden: int = 64, hedge_option: bool = False, realized_vol: bool = False
+    ) -> None:
         super().__init__()
         self.hedge_option = hedge_option
-        n_in = N_FEATURES_OPTION if hedge_option else N_FEATURES
+        self.realized_vol = realized_vol
+        n_in = (N_FEATURES_OPTION if hedge_option else N_FEATURES) + int(realized_vol)
         self.net = nn.Sequential(
             nn.Linear(n_in, hidden),
             nn.SiLU(),
@@ -92,6 +97,7 @@ def features(
     delta: np.ndarray | torch.Tensor,
     prev_opt: np.ndarray | torch.Tensor | None = None,
     opt_delta: np.ndarray | torch.Tensor | None = None,
+    realized_vol: np.ndarray | torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Stack the network inputs; all arguments broadcast to shape ``(B,)``."""
     cols = [
@@ -106,6 +112,8 @@ def features(
             torch.as_tensor(prev_opt, dtype=torch.float32),
             torch.as_tensor(opt_delta, dtype=torch.float32),
         ]
+    if realized_vol is not None:
+        cols.append(torch.as_tensor(realized_vol, dtype=torch.float32))
     return torch.stack(torch.broadcast_tensors(*cols), dim=-1)
 
 
@@ -127,7 +135,16 @@ def simulate_batch(
     C = call_price(S, env.K, env.r, sig, tau[None, :])
     D = call_delta(S, env.K, env.r, sig, np.maximum(tau, 1e-8)[None, :])
     vol = np.broadcast_to(sigma[:, None], S.shape)
-    return {"S": S, "C": C, "delta": D, "sigma": sigma, "vol": vol, "tau": tau}
+    rv = ewma_realized_vol(S, sigma, dt)
+    return {
+        "S": S,
+        "C": C,
+        "delta": D,
+        "sigma": sigma,
+        "vol": vol,
+        "rv": rv,
+        "tau": tau,
+    }
 
 
 def simulate_model_batch(
@@ -141,7 +158,7 @@ def simulate_model_batch(
     """
     from src.envs.hedging_env import HedgingEnv
 
-    if env.randomise_params:
+    if env.randomise_params and env.market_model != "gbm":
         raise ValueError("Model-priced deep hedging needs randomise_params=False.")
     henv = HedgingEnv(**env.as_dict())
     T, dt = int(env.T), float(env.dt)
@@ -183,7 +200,10 @@ def simulate_model_batch(
         vol_state = np.full_like(S, env.sigma)
         vol = vol_state
     else:
-        raise ValueError("simulate_model_batch is for heston or merton.")
+        g = simulate_batch(env, n_paths, rng)
+        S = g["S"]
+        vol_state = np.array(g["vol"])
+        vol = vol_state
     tau = (T - np.arange(T + 1)) * dt
     tau2 = np.broadcast_to(np.maximum(tau, 1e-8)[None, :], S.shape)
     g = henv._fd_greeks(S, env.K, tau2, vol_state)
@@ -191,7 +211,14 @@ def simulate_model_batch(
     C[:, -1] = np.maximum(S[:, -1] - env.K, 0.0)
     D = g["delta"].copy()
     D[:, -1] = (S[:, -1] > env.K).astype(float)
-    out = {"S": S, "C": C, "delta": D, "vol": vol, "tau": tau}
+    out = {
+        "S": S,
+        "C": C,
+        "delta": D,
+        "vol": vol,
+        "rv": ewma_realized_vol(S, vol[:, 0], dt),
+        "tau": tau,
+    }
     if env.hedge_option:
         h_tau = np.broadcast_to(
             (tau + env.hedge_option_extra_steps * dt)[None, :], S.shape
@@ -203,10 +230,48 @@ def simulate_model_batch(
 
 
 def _take(batch: dict[str, np.ndarray], idx: np.ndarray) -> dict[str, np.ndarray]:
-    return {
-        k: (v[idx] if v.ndim and v.shape[0] > 1 and k != "tau" else v)
-        for k, v in batch.items()
+    """Rows ``idx`` of every per-path array (``tau`` is shared by all paths)."""
+    return {k: (v if k == "tau" else v[idx]) for k, v in batch.items()}
+
+
+def ewma_realized_vol(S: np.ndarray, vol0: np.ndarray, dt: float) -> np.ndarray:
+    """EWMA realized vol per path, as ``HedgingEnv._realized_vol_path``."""
+    from src.envs.hedging_env import _EWMA_LAMBDA
+
+    r2 = np.diff(np.log(S), axis=1) ** 2 / dt
+    var = np.empty_like(S)
+    var[:, 0] = np.asarray(vol0, dtype=float) ** 2
+    for t in range(S.shape[1] - 1):
+        var[:, t + 1] = _EWMA_LAMBDA * var[:, t] + (1.0 - _EWMA_LAMBDA) * r2[:, t]
+    return np.sqrt(var)
+
+
+def historical_batch(
+    windows: MarketWindows, env: EnvironmentConfig
+) -> dict[str, np.ndarray]:
+    """Training set from market windows, marked as ``HistoricalHedgingEnv`` does."""
+    from src.envs.historical_env import HistoricalHedgingEnv
+
+    henv = HistoricalHedgingEnv(windows, **env.as_dict())
+    T, dt = int(henv.T), float(env.dt)
+    S = np.asarray(windows.prices, dtype=float)
+    iv = np.asarray(windows.implied_vol, dtype=float)
+    tau = (T - np.arange(T + 1)) * dt
+    tau2 = np.broadcast_to(tau[None, :], S.shape)
+    out = {
+        "S": S,
+        "C": np.asarray(call_price(S, env.K, env.r, iv, tau2), dtype=float),
+        "delta": np.asarray(call_delta(S, env.K, env.r, iv, np.maximum(tau2, 1e-8))),
+        "vol": iv,
+        "rv": np.asarray(windows.realized_vol, dtype=float),
+        "tau": tau,
     }
+    if env.hedge_option:
+        h_tau = tau2 + env.hedge_option_extra_steps * dt
+        hg = henv._fd_greeks(S, env.S0, h_tau, iv)
+        out["H"] = hg["price"]
+        out["H_delta"] = hg["delta"]
+    return out
 
 
 def pathwise_pnl(
@@ -219,6 +284,11 @@ def pathwise_pnl(
         np.array(np.broadcast_to(batch["vol"], batch["S"].shape)), dtype=torch.float32
     )
     use_opt = bool(getattr(model, "hedge_option", False))
+    rv = (
+        torch.as_tensor(np.array(batch["rv"]), dtype=torch.float32)
+        if getattr(model, "realized_vol", False)
+        else None
+    )
     if use_opt:
         H = torch.as_tensor(batch["H"], dtype=torch.float32)
         HD = torch.as_tensor(batch["H_delta"], dtype=torch.float32)
@@ -230,12 +300,28 @@ def pathwise_pnl(
     for t in range(T):
         if use_opt:
             x = features(
-                S[:, t], env.K, (T - t) / T, vol[:, t], pos, D[:, t], opt, HD[:, t]
+                S[:, t],
+                env.K,
+                (T - t) / T,
+                vol[:, t],
+                pos,
+                D[:, t],
+                opt,
+                HD[:, t],
+                None if rv is None else rv[:, t],
             )
             out = model(x)
             target, target_opt = out[:, 0], out[:, 1]
         else:
-            x = features(S[:, t], env.K, (T - t) / T, vol[:, t], pos, D[:, t])
+            x = features(
+                S[:, t],
+                env.K,
+                (T - t) / T,
+                vol[:, t],
+                pos,
+                D[:, t],
+                realized_vol=None if rv is None else rv[:, t],
+            )
             target = model(x)
         trade = target - pos
         cash = cash - trade * S[:, t] - env.kappa * trade.abs() * S[:, t]
@@ -282,7 +368,9 @@ def train_deep_hedger(
         raise ValueError("Deep hedging is defined for cash_account=True only.")
     torch.manual_seed(cfg.seed)
     rng = np.random.default_rng(cfg.seed)
-    model = HedgeNet(cfg.hidden, hedge_option=env.hedge_option)
+    model = HedgeNet(
+        cfg.hidden, hedge_option=env.hedge_option, realized_vol=cfg.realized_vol
+    )
     if dataset is None and (env.market_model != "gbm" or env.hedge_option):
         logger.info("Pricing a fixed training set of %d paths", cfg.n_paths)
         dataset = simulate_model_batch(env, cfg.n_paths, rng)
@@ -331,6 +419,9 @@ class DeepHedgePolicy:
             np.array([i["model_delta"] for i in infos]),
             np.array([i["option_pos"] for i in infos]) if use_opt else None,
             np.array([i["H_delta"] for i in infos]) if use_opt else None,
+            np.array([i["realized_vol"] for i in infos])
+            if self.model.realized_vol
+            else None,
         )
         with torch.no_grad():
             out = self.model(x).numpy()
@@ -355,7 +446,9 @@ def load_deep_hedger(path: str) -> tuple[HedgeNet, DeepHedgeConfig]:
         raw = json.load(f)
     hedge_option = bool(raw.pop("hedge_option", False))
     cfg = DeepHedgeConfig(**raw)
-    model = HedgeNet(cfg.hidden, hedge_option=hedge_option)
+    model = HedgeNet(
+        cfg.hidden, hedge_option=hedge_option, realized_vol=cfg.realized_vol
+    )
     model.load_state_dict(torch.load(path, weights_only=True))
     return model, cfg
 

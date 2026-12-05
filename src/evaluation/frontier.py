@@ -27,7 +27,7 @@ FAMILY_STYLE: dict[str, dict[str, str]] = {
     "bs_delta": {"label": "BS delta", "color": "#f2a600", "symbol": "star"},
     "zero_hedge": {"label": "No hedge", "color": "#ee7fac", "symbol": "x"},
     "model_delta": {
-        "label": "Model delta",
+        "label": "Model / realized-vol delta",
         "color": "#008a17",
         "symbol": "triangle-up",
     },
@@ -54,6 +54,7 @@ _EXACT = {
     "bs_delta": "bs_delta",
     "zero_hedge": "zero_hedge",
     "model_delta": "model_delta",
+    "rv_delta": "model_delta",
     "delta_gamma": "greek_option",
     "delta_vega": "greek_option",
 }
@@ -103,9 +104,16 @@ def pareto_mask(
 
 
 def plot_frontier(
-    summary: pd.DataFrame, risk_col: str = "std_pnl", title: str | None = None
+    summary: pd.DataFrame,
+    risk_col: str = "std_pnl",
+    title: str | None = None,
+    connect: bool = True,
 ) -> go.Figure:
-    """Scatter of cost vs risk, one trace per family, Pareto points ringed."""
+    """Scatter of cost vs risk, one trace per family, Pareto points ringed.
+
+    ``connect`` joins a family's points with a line; use it only when they
+    are one policy at several risk-aversion settings.
+    """
     risk_label = {
         "std_pnl": "Std dev of terminal P&L (lower is better)",
         "neg_cvar": "Expected shortfall, -CVaR 95% (lower is better)",
@@ -126,7 +134,7 @@ def plot_frontier(
                 x=sub["mean_cost"],
                 y=sub[risk_col],
                 mode="lines+markers"
-                if len(sub) > 1 and family in _SWEEP_FAMILIES
+                if connect and len(sub) > 1 and family in _SWEEP_FAMILIES
                 else "markers",
                 name=style["label"],
                 line={"color": style["color"], "width": 2},

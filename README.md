@@ -22,6 +22,15 @@ the P&L of the hedged short-option portfolio after costs.
 
 ## Key Results
 
+**Real data, out of sample.** Trained on 1999-2008 S&P 500 / VIX history and
+tested on 2009-2018, a deep hedger using the stock and a 60-day option cuts
+the 95% CVaR loss versus delta-vega hedging from 0.75 to 0.42 (versus 1.27 for
+BS delta) at 44% lower transaction cost, with block-bootstrap CIs excluding
+zero. The same network trained on simulated paths does not transfer. Details:
+[RESULTS.md](RESULTS.md#real-data-backtest-sp-500-and-vix-2009-2018-out-of-sample-2026-12-05).
+
+![Out-of-sample frontier](docs/figures/real_data_frontier_cvar.png)
+
 **Stochastic volatility and jumps (model-consistent pricing).** With the
 option marked under its own model and a 60-day ATM call available as a second
 instrument, a deep-hedging policy cuts the 95% CVaR loss versus Black-Scholes
@@ -29,8 +38,6 @@ delta from 1.95 to 0.79 under Heston and from 6.34 to 0.86 under Merton jumps,
 at lower transaction cost, and beats delta-vega hedging on tail risk and cost
 in both. Details:
 [RESULTS.md](RESULTS.md#model-consistent-pricing-and-option-hedging-2026-12-05).
-
-![Merton frontier](docs/figures/merton_frontier_cvar.png)
 
 **Cost-versus-risk frontier (1,000 shared episodes, self-financing accounting).**
 A Whalley-Wilmott no-trade band and a deep-hedging policy trained pathwise on
@@ -216,7 +223,17 @@ make model-hedging
 deep hedgers with and without the hedge option, and compares them with BS
 delta, model delta, Whalley-Wilmott, delta-gamma and delta-vega hedges.
 
-### 7. Experiment framework
+### 7. Real-data backtest
+
+```bash
+make real-data
+```
+
+`experiments/real_data.py` cuts `data/market/spx_vix.csv` into 30-day
+windows, trains deep hedgers on 1999-2008 (or on simulation) and tests every
+policy on 2009-2018 with `HistoricalHedgingEnv`.
+
+### 8. Experiment framework
 
 ```bash
 python -m experiments.runner --experiment experiments/baseline_multiseed.yaml --dry-run
@@ -238,7 +255,8 @@ rl-derivative-hedging/
 |   |-- finance/          Black-Scholes, Heston and Merton pricing, Greeks, costs
 |   |-- simulation/       GBM, Heston, and Merton price-path generators
 |   |-- baselines/        Whalley-Wilmott band, model delta, delta-gamma/vega
-|   |-- envs/             Gymnasium hedging environment
+|   |-- data/             S&P 500 / VIX loader and episode windows
+|   |-- envs/             Gymnasium hedging environment and historical replay
 |   |-- training/         SAC training, deep hedging, env factory, callbacks, HPO
 |   |-- evaluation/       Backtest, metrics, robustness, Plotly charts
 |   `-- dashboard/        Streamlit dashboard
@@ -290,7 +308,8 @@ Plotly keep the project Python-native while still supporting interactive charts.
 ## Known Limitations
 
 - The option tested is a European call on a single underlying.
-- No real market data is used.
+- Real-data tests mark options at VIX on a flat surface rather than at traded
+  option quotes, and use the S&P 500 index (1999-2018) rather than SPY.
 - The current SAC checkpoint is undertrained relative to the analytical baseline
   on risk metrics; more training or HPO is needed before claiming improvement.
 - Transaction costs are proportional only and do not include nonlinear market
