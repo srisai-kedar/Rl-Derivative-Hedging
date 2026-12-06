@@ -1,8 +1,62 @@
 # RL Derivative Hedging
 
-Reinforcement learning agent for hedging a short European call option under
-discrete rebalancing and proportional transaction costs. The SAC policy is
-benchmarked against Black-Scholes delta hedging and a zero-hedge baseline.
+Hedging a short option under transaction costs, stochastic volatility, jumps
+and real market data. The project compares **deep hedging**, **model-free RL
+(SAC)**, the **Whalley-Wilmott** no-trade band and **Greek hedges**
+(delta, delta-gamma, delta-vega). All of them run in one self-financing
+environment, on shared paths, with paired and multiplicity-corrected
+statistics, and every number can be regenerated with `make reproduce`.
+
+**Paper:** [Learning to Hedge Under Frictions](docs/paper/paper.pdf)
+(6 pages; source in [`docs/paper/`](docs/paper/paper.md)).
+
+## Headline results
+
+95% CVaR of terminal P&L (higher is better) and mean transaction cost per
+episode for a short 30-day ATM call. The stock costs 0.1% to trade and the
+60-day hedge option 1% of its premium.
+
+| Setting | BS delta | Best Greek hedge | Deep hedging | Deep hedging vs best Greek |
+|---|---|---|---|---|
+| GBM, stock only | -1.28 / 0.282 | WW band γ=10: -1.32 / 0.214 | CVaR-trained: -1.27 / 0.255 | same tail risk; WW is cheaper (near-optimal under GBM) |
+| Heston, stock + option | -1.95 / 0.291 | delta-vega: -1.26 / 0.309 | **-0.79 / 0.170** | 38% smaller CVaR loss, 45% lower cost |
+| Merton jumps, stock + option | -6.34 / 0.281 | delta-vega: -4.65 / 0.304 | **-0.86 / 0.226** | 82% smaller CVaR loss, 26% lower cost |
+| **Real S&P 500 / VIX, 2009-2018 (out of sample)** | -1.27 / 0.270 | delta-vega: -0.75 / 0.282 | **-0.47 / 0.159** | 37% smaller CVaR loss, 44% lower cost (Holm p = 0.03) |
+
+Each cell is CVaR / cost. Simulated settings use 1,000 shared episodes; the
+real-data row uses 498 test windows, with a model trained only on 1999-2008.
+SAC is dominated under GBM (on the frontier and across the robustness grid),
+so it was not carried into the later settings.
+
+![Out-of-sample frontier on real data](docs/figures/real_data_frontier_cvar.png)
+
+### Why deep hedging beats Greeks
+
+- **Greeks are local; risk is global.** Delta, gamma and vega neutralise
+  sensitivities to tiny moves at one instant. Deep hedging optimises the
+  whole distribution of terminal P&L (here its CVaR), so it can prepare for
+  large moves and jumps that no local sensitivity sees. Under Merton jumps
+  that cuts the tail loss by 82% versus delta-vega.
+- **It prices in its own trading costs.** A Greek hedge rebalances to the
+  target every step. Deep hedging learns when a trade is not worth its cost,
+  which gives a no-trade region like Whalley-Wilmott's without being told its
+  form.
+- **It learns how to combine instruments.** With a stock and an option,
+  delta-gamma and delta-vega fix the option position from one sensitivity.
+  The learned policy sizes both legs jointly against the terminal risk, and
+  matches delta-vega's spread under Heston at 45% lower cost.
+- **It learns from what it is trained on, so data matters.** Trained on
+  1999-2008 history it beats delta-vega out of sample. The same network
+  trained on simulated GBM does not.
+- **Why not SAC?** Its per-step reward gives noisy, delayed credit for a
+  terminal risk measure. Deep hedging takes the exact gradient of that
+  measure through the P&L. Here it reaches a better policy in 1,500 gradient
+  steps than SAC does in 300k environment steps.
+
+**What does not hold up:** under plain GBM, Whalley-Wilmott remains the
+frontier. A realized-volatility feature looks helpful on real data, but it is
+not significant after a Holm correction (adjusted p = 0.08). See
+[Known Limitations](#known-limitations).
 
 ## The Problem
 
@@ -20,7 +74,7 @@ This project relaxes those assumptions. The agent hedges at discrete time steps,
 pays transaction costs, observes a simulated market state, and is rewarded by
 the P&L of the hedged short-option portfolio after costs.
 
-## Key Results
+## Key Results in detail
 
 **Real data, out of sample.** Trained on 1999-2008 S&P 500 / VIX history and
 tested on 2009-2018, a deep hedger using the stock and a 60-day option cuts
@@ -31,8 +85,6 @@ feature lowers the loss further, to 0.42, but that version's edge over
 delta-vega does not clear the Holm bar (adjusted p = 0.08). The same network
 trained on simulated paths does not transfer. Details:
 [RESULTS.md](RESULTS.md#real-data-backtest-sp-500-and-vix-2009-2018-out-of-sample-2026-12-05).
-
-![Out-of-sample frontier](docs/figures/real_data_frontier_cvar.png)
 
 **Robustness, corrected for multiple testing.** Over a 6 x 6 grid of
 volatility (10-40%) and cost rate (0-1%), with 540 paired tests against BS
@@ -63,31 +115,10 @@ risk-averse reward cuts its own P&L std by 68% but is still dominated. Details:
 ![Cost versus risk frontier](docs/figures/frontier_std.png)
 
 > **Accounting fix (2026-12-05).** Earlier results used P&L that let the hedger
-> earn the stock's drift for free (no funding cost, no interest on the premium)
-> and skipped the closing trade at expiry. The environment now uses a
-> self-financing cash account, liquidates at expiry, simulates a real-world
-> drift `mu = 0.10`, and trains SAC with `gamma = 1.0`. Re-evaluated numbers
-> are in [RESULTS.md](RESULTS.md#accounting-fix-2026-12-05). The table below is
-> the legacy-accounting result and is kept for reference.
-
-Full evaluation run: `results/phase6_eval_1000/`, 1,000 shared-seed episodes per
-policy using checkpoint `checkpoints/sac_hedging_20260721_002714/best_model.zip`.
-
-| Metric | RL Agent | BS Delta | Zero Hedge |
-|--------|----------|----------|------------|
-| P&L Std Dev (lower is better) | 2.563 | 0.449 | 4.552 |
-| CVaR @ 95% (higher is better) | -6.815 | -0.939 | -13.156 |
-| Mean Tx Cost (lower is better) | 0.192 | 0.224 | 0.000 |
-| Improvement vs BS | -470.7% std | baseline | n/a |
-
-![P&L distribution](docs/figures/pnl_distribution_phase6.png)
-
-The current SAC checkpoint reduces average transaction cost by 14.4% versus
-Black-Scholes delta, but it does not beat the analytical baseline on P&L
-variance or tail risk. The agent has learned to trade less aggressively, but the
-reduced trading cost is not enough to offset the larger hedge error.
-
-See [RESULTS.md](RESULTS.md) for the full comparison and robustness tables.
+> earn the stock's drift for free and skipped the closing trade at expiry. The
+> environment now uses a self-financing cash account, liquidates at expiry and
+> simulates a real-world drift `mu = 0.10`. The legacy SAC-only results are
+> kept in [RESULTS.md](RESULTS.md#main-comparison) for reference.
 
 ## Architecture
 
