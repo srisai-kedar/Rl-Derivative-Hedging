@@ -18,6 +18,13 @@ $$
 $$
 where $a_t$ is the stock position and $B_t$ the cash account. The underlying drifts at a real-world rate $\mu = 10\%$, while pricing uses $r = 5\%$. An earlier version of the environment let the hedger earn the stock's drift for free and skipped the closing trade. Fixing that turned a spurious $+0.32$ mean P&L for frictionless BS delta into the correct value of about zero. This shows why the accounting has to be right before any comparison means anything.
 
+**Related work.** Deep hedging (Buehler et al., 2019) has been extended in several directions:
+- to rough volatility (Horvath, Teichmann and Žurič, 2021);
+- to architectures that hard-code a no-trade band (Imaki et al., 2021), including Whalley-Wilmott-shaped band priors (Arzel and Lehdili, 2026);
+- to empirical training and testing on index options (Mikkilä and Kanniainen, 2023; Zernikov, 2026).
+
+Reinforcement-learning hedgers have been studied for delta hedging (Cao et al., 2021), for gamma and vega hedging with distributional critics (Cao et al., 2023) and on historical S&P 500 options (Bracha, Sakowski and Michańków, 2025). Pickard and Lawryshyn (2023) survey this literature. We contribute a like-for-like comparison of these families under one self-financing accounting, with multiplicity-corrected tests and a one-command reproduction.
+
 # 2. Methods
 
 **Greek baselines.** BS delta at the current volatility; the model delta (Heston or Merton); and, when a hedge option is available, delta-gamma and delta-vega hedges that size the option position to neutralise gamma or vega.
@@ -34,7 +41,7 @@ where $a_t$ is the stock position and $B_t$ the cash account. The underlying dri
 
 # 3. Results under GBM: the cost-risk frontier
 
-With 1,000 shared episodes at $\sigma = 20\%$, BS delta has std 0.433, CVaR $-1.278$ and cost 0.282 (Figure 1). The WW band is the Pareto frontier, as theory predicts under GBM with a known $\sigma$. At $\gamma = 10$ it cuts cost by 24% at a CVaR that is not significantly different from BS delta ($\Delta = -0.04$, CI [−0.11, 0.03]). The CVaR-trained deep hedger cuts cost by 10% at equal tail risk ($\Delta \text{CVaR} = +0.01$, CI [−0.07, 0.08]). It gets within a few percent of WW without being told the shape of the solution.
+With 1,000 shared episodes at $\sigma = 20\%$, BS delta has std 0.433, CVaR $-1.278$ and cost 0.282 (Figure 1). The WW band is the Pareto frontier, as theory predicts under GBM with a known $\sigma$. At $\gamma = 10$ it cuts cost by 24% at a CVaR that is not significantly different from BS delta ($\Delta = -0.04$, CI [−0.11, 0.03]). The CVaR-trained deep hedger cuts cost by 10% at equal tail risk ($\Delta \text{CVaR} = +0.01$, CI [−0.07, 0.08]). It gets within a few percent of WW without being told the shape of the solution. Architectures that build the band in (Imaki et al., 2021; Arzel and Lehdili, 2026) are a natural way to close that gap.
 
 SAC with a risk-neutral reward does not hedge: its P&L std is 2.62, because it is long the stock to collect the equity premium $\mu - r$. A risk-averse reward ($\lambda = 3$) cuts its std by 68%, to 0.84, but SAC stays dominated by both WW and deep hedging.
 
@@ -59,7 +66,7 @@ GBM is the setting where analytical hedges are close to optimal. Under Heston ($
 
 Table: 1,000 shared episodes per policy. Std and CVaR are of terminal P&L; cost is the mean total transaction cost.
 
-Two findings stand out. First, no stock-only policy, learned or analytical, can remove volatility or jump risk: they all sit at the same risk level. Second, given the same two instruments, the learned policy uses them better than any Greek rule. Under Heston it matches delta-vega's spread while cutting the CVaR loss by a further 38% and cost by 45%; paired $\Delta\text{CVaR} = +0.47$, CI [0.37, 0.58]. Under jumps, local Greeks cannot anticipate the discontinuity. The deep hedger cuts the CVaR loss from 4.65 (delta-vega) to 0.86, with $\Delta = +3.79$, CI [2.61, 4.94].
+Two findings stand out. First, no stock-only policy, learned or analytical, can remove volatility or jump risk: they all sit at the same risk level. Second, given the same two instruments, the learned policy uses them better than any Greek rule. Under Heston it matches delta-vega's spread while cutting the CVaR loss by a further 38% and cost by 45%; paired $\Delta\text{CVaR} = +0.47$, CI [0.37, 0.58]. This is consistent with the gains Cao et al. (2023) report for learned gamma and vega hedging. Under jumps, local Greeks cannot anticipate the discontinuity. The deep hedger cuts the CVaR loss from 4.65 (delta-vega) to 0.86, with $\Delta = +3.79$, CI [2.61, 4.94].
 
 # 5. Real data: S&P 500 and VIX, 2009–2018 out of sample
 
@@ -83,7 +90,7 @@ Trained only on history up to 2008, the stock + option deep hedger beats delta-v
 - $\Delta\text{CVaR} = +0.28$, CI [0.11, 0.44], Holm-adjusted $p = 0.03$ over all 72 paired tests.
 - $\Delta\text{cost} = -0.12$, a 44% saving.
 
-The same network trained on GBM paths does not transfer: it is no better than BS delta. *What* the network is trained on matters more than the network itself.
+The same network trained on GBM paths does not transfer: it is no better than BS delta. *What* the network is trained on matters more than the network itself, in line with the empirical deep-hedging findings of Mikkilä and Kanniainen (2023). Zernikov (2026) likewise reports that learned hedges can be fragile across market regimes.
 
 Adding trailing 20-day realized volatility as a feature gives the lowest CVaR loss (0.42), but its edge over delta-vega is **not significant after the Holm correction** (adjusted $p = 0.08$). The same holds for the stock-only realized-vol gain over BS delta ($p = 0.45$). We report these as suggestive only.
 
@@ -102,12 +109,21 @@ The repository ships trained checkpoints as a release with a committed SHA-256 m
 
 # References
 
+- Arzel, J. and Lehdili, N. (2026). Bridging stochastic control and deep hedging: structural priors for no-transaction band networks. arXiv:2603.29994.
 - Black, F. and Scholes, M. (1973). The pricing of options and corporate liabilities. *Journal of Political Economy*, 81(3).
+- Bracha, Z., Sakowski, P. and Michańków, J. (2025). Application of deep reinforcement learning to at-the-money S&P 500 options hedging. arXiv:2510.09247.
 - Buehler, H., Gonon, L., Teichmann, J. and Wood, B. (2019). Deep hedging. *Quantitative Finance*, 19(8).
+- Cao, J., Chen, J., Hull, J. and Poulos, Z. (2021). Deep hedging of derivatives using reinforcement learning. *Journal of Financial Data Science*, 3(1).
+- Cao, J., Chen, J., Farghadani, S., Hull, J., Poulos, Z., Wang, Z. and Yuan, J. (2023). Gamma and vega hedging using deep distributional reinforcement learning. *Frontiers in Artificial Intelligence*, 6.
 - Haarnoja, T., Zhou, A., Abbeel, P. and Levine, S. (2018). Soft actor-critic. *ICML*.
 - Heston, S. (1993). A closed-form solution for options with stochastic volatility. *Review of Financial Studies*, 6(2).
 - Holm, S. (1979). A simple sequentially rejective multiple test procedure. *Scandinavian Journal of Statistics*, 6(2).
+- Horvath, B., Teichmann, J. and Žurič, Ž. (2021). Deep hedging under rough volatility. *Risks*, 9(7).
+- Imaki, S., Imajo, K., Ito, K., Minami, K. and Nakagawa, K. (2021). No-transaction band network: a neural network architecture for efficient deep hedging. arXiv:2103.01775.
 - Lewis, A. (2001). A simple option formula for general jump-diffusion and other exponential Lévy processes. Working paper.
 - Merton, R. (1976). Option pricing when underlying stock returns are discontinuous. *Journal of Financial Economics*, 3.
+- Mikkilä, O. and Kanniainen, J. (2023). Empirical deep hedging. *Quantitative Finance*, 23(1).
+- Pickard, R. and Lawryshyn, Y. (2023). Deep reinforcement learning for dynamic stock option hedging: a review. *Mathematics*, 11(24).
 - Rockafellar, R. T. and Uryasev, S. (2000). Optimization of conditional value-at-risk. *Journal of Risk*, 2.
 - Whalley, A. E. and Wilmott, P. (1997). An asymptotic analysis of an optimal hedging model for option pricing with transaction costs. *Mathematical Finance*, 7(3).
+- Zernikov, K. (2026). What does deep hedging actually learn? Delta corrections, regime fragility, and symbolic distillation. arXiv:2605.21696.
