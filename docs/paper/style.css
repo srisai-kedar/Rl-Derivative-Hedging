@@ -1,0 +1,30 @@
+@page { size: Letter; margin: 0.75in 0.8in; }
+body { font-family: "Latin Modern Roman", "CMU Serif", Georgia, "Times New Roman", serif;
+       font-size: 10.5pt; line-height: 1.38; color: #111; max-width: none; margin: 0; }
+header { text-align: center; margin-bottom: 1.2em; }
+h1.title { font-size: 16pt; margin: 0 0 0.4em; line-height: 1.25; }
+p.author, p.date { margin: 0.15em 0; font-size: 11pt; }
+div.abstract { margin: 1em 2.2em 0; font-size: 9.8pt; text-align: justify; }
+div.abstract-title { font-weight: bold; text-align: center; margin-bottom: 0.3em; }
+h1 { font-size: 12.5pt; margin: 1.1em 0 0.4em; break-after: avoid; }
+p, li { text-align: justify; hyphens: auto; }
+p { margin: 0.45em 0; }
+ul { margin: 0.3em 0; padding-left: 1.4em; }
+figure { margin: 0.8em auto; text-align: center; break-inside: avoid; }
+figure img { max-width: 100%; }
+figcaption { font-size: 9pt; color: #333; margin-top: 0.25em; text-align: center; }
+table { border-collapse: collapse; margin: 0.7em auto; font-size: 9pt; break-inside: avoid; }
+caption { caption-side: bottom; font-size: 9pt; color: #333; padding-top: 0.3em; }
+th, td { padding: 2px 7px; }
+thead th { border-top: 1.2px solid #000; border-bottom: 0.8px solid #000; }
+tbody tr:last-child td { border-bottom: 1.2px solid #000; }
+code { font-size: 9pt; }
+math { font-family: "STIX Two Math", "Latin Modern Math", "DejaVu Serif", serif; font-size: 1.0em; }
+math[display="block"] { margin: 0.5em 0; }
+header p { text-align: center; }
+header div.abstract p { text-align: justify; }
+body { counter-reset: fig tab; }
+figure { counter-increment: fig; }
+figcaption::before { content: "Figure " counter(fig) ". "; font-weight: bold; }
+table { counter-increment: tab; }
+caption::before { content: "Table " counter(tab) ". "; font-weight: bold; }

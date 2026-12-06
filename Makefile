@@ -1,4 +1,4 @@
-.PHONY: install lint type test test-fast audit train eval dashboard frontier model-hedging real-data robustness-tests reproduce fetch-artifacts verify release
+.PHONY: install lint type test test-fast audit train eval dashboard frontier model-hedging real-data robustness-tests reproduce fetch-artifacts verify release paper
 install:
 	pip install -r requirements.txt -r requirements-dev.txt hypothesis && pip install -e .
 lint:
@@ -37,3 +37,5 @@ verify:
 	python scripts/verify_results.py
 release:
 	python scripts/package_release.py --version $(VERSION)
+paper:
+	node docs/paper/build_pdf.mjs
