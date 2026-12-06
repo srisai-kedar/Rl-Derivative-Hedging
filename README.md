@@ -8,7 +8,7 @@ environment, on shared paths, with paired and multiplicity-corrected
 statistics, and every number can be regenerated with `make reproduce`.
 
 **Paper:** [Learning to Hedge Under Frictions](docs/paper/paper.pdf)
-(5 pages; source in [`docs/paper/`](docs/paper/paper.md)).
+(6 pages; source in [`docs/paper/`](docs/paper/paper.md)).
 
 ## Headline results
 
