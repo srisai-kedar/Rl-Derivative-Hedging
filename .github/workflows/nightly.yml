@@ -30,8 +30,6 @@ jobs:
       # CI enforces on the full fast suite.
       - name: Slow tests (HPO, train-evaluate-manifest smoke)
         run: pytest tests/ -m slow
-      - name: Fast HPO tests (excluded from CI)
-        run: pytest tests/test_hpo.py -m "not slow"
 
   readme-install:
     name: README install resolves from PyPI

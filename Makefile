@@ -6,7 +6,7 @@ lint:
 type:
 	mypy src
 test:
-	pytest tests/ -m "not slow" --ignore=tests/test_hpo.py --cov=src --cov-fail-under=85
+	pytest tests/ -m "not slow" --cov=src --cov-fail-under=85
 test-fast:
 	pytest tests/test_env_hardening.py tests/test_uncertainty.py tests/test_bs_properties.py -q
 audit:

@@ -49,7 +49,7 @@ jobs:
         run: mypy src
       - name: Tests with coverage gate
         run: >
-          pytest tests/ -m "not slow" --ignore=tests/test_hpo.py
+          pytest tests/ -m "not slow"
           --cov=src --cov-report=xml --cov-report=term-missing --cov-fail-under=85
       - name: Optimised-mode smoke test (asserts are stripped under -O)
         shell: bash
