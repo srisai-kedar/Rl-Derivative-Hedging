@@ -90,12 +90,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
+      # CVE-2026-137940 (Pillow ImageMath crash) has no fixed release as of
+      # 2026-12-29. Pillow is only a transitive dependency (streamlit,
+      # tensorboard) and nothing here uses ImageMath. Drop this exception once
+      # a Pillow release newer than 13.0.0 fixes it.
       - name: Audit all hashed lockfiles
         run: |
           python -m pip install pip-audit
-          pip-audit --require-hashes \
+          pip-audit --require-hashes --ignore-vuln CVE-2026-137940 \
             -r requirements-py311.lock.txt \
             -r requirements-dev-py311.lock.txt
-          pip-audit --require-hashes \
+          pip-audit --require-hashes --ignore-vuln CVE-2026-137940 \
             -r requirements-py312.lock.txt \
             -r requirements-dev-py312.lock.txt

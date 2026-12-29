@@ -10,7 +10,7 @@ test:
 test-fast:
 	pytest tests/test_env_hardening.py tests/test_uncertainty.py tests/test_bs_properties.py -q
 audit:
-	pip-audit -r requirements.txt
+	pip-audit --ignore-vuln CVE-2026-137940 -r requirements.txt
 train:
 	python -m src.training.train --config configs/training.yaml
 dashboard:
