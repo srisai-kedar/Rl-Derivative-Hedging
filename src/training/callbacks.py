@@ -53,8 +53,11 @@ class HedgingEvalCallback(BaseCallback):
     """
     Evaluate with synced observation normalization and save best model pairs.
 
-    Evaluation rewards remain raw P&L values because the eval env is configured
-    with ``norm_reward=False``.
+    The best checkpoint is the one with the highest mean *training objective*
+    (``info["shaped_reward"]``, i.e. ``pnl - lambda * pnl**2`` per step).
+    Selecting on raw P&L would reward a risk-averse agent for hedging less,
+    because unhedged stock earns the equity premium. Raw P&L is still logged
+    as ``eval/mean_reward``; with ``risk_aversion=0`` the two are identical.
     """
 
     def __init__(
@@ -78,7 +81,7 @@ class HedgingEvalCallback(BaseCallback):
         self.eval_freq = eval_freq
         self.n_eval_episodes = n_eval_episodes
         self.save_path = save_path
-        self.best_mean_reward = -np.inf
+        self.best_mean_objective = -np.inf
         self._last_eval_step = 0
         os.makedirs(save_path, exist_ok=True)
 
@@ -90,46 +93,53 @@ class HedgingEvalCallback(BaseCallback):
         sync_normalization_stats(source=self.train_env, target=self.eval_env)
 
         episode_rewards: list[float] = []
+        episode_objectives: list[float] = []
         for episode_idx in range(self.n_eval_episodes):
             if self.eval_seed_base is not None:
                 self.eval_env.seed(self.eval_seed_base + episode_idx)
             obs = self.eval_env.reset()
             done = np.array([False])
             episode_reward = 0.0
+            episode_objective = 0.0
 
             while not bool(done[0]):
                 action, _ = self.model.predict(obs, deterministic=True)
                 obs, reward, done, infos = self.eval_env.step(action)
-                # Select checkpoints on RAW P&L even if the training reward is
-                # risk-shaped (info["step_pnl"] is always the un-shaped value).
+                # info["step_pnl"] is raw P&L; info["shaped_reward"] is the
+                # objective the agent is trained on.
                 episode_reward += float(infos[0].get("step_pnl", reward[0]))
+                episode_objective += float(infos[0].get("shaped_reward", reward[0]))
 
             episode_rewards.append(episode_reward)
+            episode_objectives.append(episode_objective)
 
         mean_reward = float(np.mean(episode_rewards))
         std_reward = float(np.std(episode_rewards))
+        mean_objective = float(np.mean(episode_objectives))
 
         self.logger.record("eval/mean_reward", mean_reward)
         self.logger.record("eval/std_reward", std_reward)
+        self.logger.record("eval/mean_objective", mean_objective)
         self.logger.record("eval/n_episodes", self.n_eval_episodes)
 
         if self.verbose >= 1:
             logger.info(
-                "Step %s | Eval mean reward: %.4f +/- %.4f",
+                "Step %s | Eval mean P&L: %.4f +/- %.4f | objective: %.4f",
                 self.num_timesteps,
                 mean_reward,
                 std_reward,
+                mean_objective,
             )
 
-        if mean_reward > self.best_mean_reward:
-            self.best_mean_reward = mean_reward
+        if mean_objective > self.best_mean_objective:
+            self.best_mean_objective = mean_objective
             model_path = os.path.join(self.save_path, "best_model")
             vecnorm_path = os.path.join(self.save_path, "best_vecnorm.pkl")
             self.model.save(model_path)
             self.train_env.save(vecnorm_path)
 
             if self.verbose >= 1:
-                logger.info("New best model saved (reward: %.4f)", mean_reward)
+                logger.info("New best model saved (objective: %.4f)", mean_objective)
 
         return True
 

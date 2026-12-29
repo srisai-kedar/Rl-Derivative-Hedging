@@ -123,3 +123,43 @@ def test_hedging_eval_callback_uses_raw_step_pnl_when_risk_aversion_set(tmp_path
 
     assert eval_mean == pytest.approx(raw_pnl_sum, rel=1e-5)
     assert abs(eval_mean - shaped_reward_sum) > 0.01
+
+
+def test_best_checkpoint_follows_training_objective_not_raw_pnl(tmp_path):
+    """A risk-averse run must not keep a checkpoint just for its higher P&L."""
+
+    class _ScriptedEnv:
+        """One-step episodes with scripted (raw P&L, objective) pairs."""
+
+        def __init__(self, script):
+            self.script = iter(script)
+
+        def reset(self):
+            return np.zeros((1, 1))
+
+        def step(self, action):
+            pnl, objective = next(self.script)
+            info = {"step_pnl": pnl, "shaped_reward": objective}
+            return np.zeros((1, 1)), np.array([objective]), np.array([True]), [info]
+
+    model = MagicMock()
+    model.predict.return_value = (np.array([[0.5]]), None)
+    model.logger = _FakeLogger()
+    cb = HedgingEvalCallback(
+        train_env=MagicMock(),
+        eval_env=_ScriptedEnv([(1.0, -5.0), (0.1, -1.0), (2.0, -3.0)]),
+        eval_freq=1,
+        n_eval_episodes=1,
+        save_path=str(tmp_path),
+        verbose=0,
+    )
+    cb.init_callback(model)
+    saves = []
+    for step in (1, 2, 3):
+        cb.num_timesteps = step
+        cb._on_step()
+        saves.append(model.save.call_count)
+    # Step 2 is best on the objective although its P&L is the lowest; step 3
+    # has the highest P&L and must not replace it.
+    assert saves == [1, 2, 2]
+    assert cb.best_mean_objective == -1.0
