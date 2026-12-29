@@ -15,6 +15,8 @@ These need ``HedgingEnv(hedge_option=True)``, whose info dict carries
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import numpy as np
 
 
@@ -64,6 +66,96 @@ class DeltaVegaPolicy(_OptionGreekPolicy):
 
     name = "delta_vega"
     greek = "vega"
+
+
+class _BandedOptionPolicy:
+    """Stock + option hedge that trades a leg only when it leaves a band.
+
+    Subclasses define the option target; the stock leg then hedges the net
+    delta. ``targets`` is vectorised over paths, so the same code serves the
+    backtester and :func:`src.baselines.tuning.tune_banded_hedges`.
+    """
+
+    name = "banded"
+    state_keys: tuple[str, ...] = ("model_delta", "H_delta", "hedge_pos", "option_pos")
+
+    def __init__(self, stock_band: float) -> None:
+        if stock_band < 0:
+            raise ValueError(f"stock_band must be >= 0, got {stock_band}.")
+        self.stock_band = float(stock_band)
+
+    def _options(self, state: Mapping[str, np.ndarray]) -> np.ndarray:
+        raise NotImplementedError
+
+    def targets(self, state: Mapping[str, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+        """Return ``(shares, options)`` for arrays of the ``state_keys``."""
+        n_opt = self._options(state)
+        net_delta = state["model_delta"] - n_opt * state["H_delta"]
+        shares = np.clip(
+            state["hedge_pos"], net_delta - self.stock_band, net_delta + self.stock_band
+        )
+        return np.clip(shares, -1.0, 1.0), n_opt
+
+    def predict_batch(self, obs_batch: np.ndarray, infos: list[dict]) -> np.ndarray:
+        state = {
+            k: np.array([i[k] for i in infos], dtype=float) for k in self.state_keys
+        }
+        return np.stack(self.targets(state), axis=1).astype(np.float32)
+
+    def predict(self, obs: np.ndarray, info: dict) -> np.ndarray:
+        return self.predict_batch(obs[np.newaxis, :], [info])[0]
+
+
+class BandedGreekPolicy(_BandedOptionPolicy):
+    """Delta-vega or delta-gamma hedge with a no-trade band on each leg.
+
+    The cost-aware version of ``DeltaVegaPolicy`` / ``DeltaGammaPolicy``: with
+    both bands at zero it is the same hedge. Each leg trades only to the
+    nearest edge of its band.
+    """
+
+    def __init__(
+        self,
+        greek: str,
+        option_band: float,
+        stock_band: float,
+        max_options: float = 2.0,
+    ) -> None:
+        super().__init__(stock_band)
+        if greek not in {"vega", "gamma"}:
+            raise ValueError(f"greek must be 'vega' or 'gamma', got {greek!r}.")
+        if option_band < 0:
+            raise ValueError(f"option_band must be >= 0, got {option_band}.")
+        self.greek = greek
+        self.option_band = float(option_band)
+        self.max_options = float(max_options)
+        self.name = f"delta_{greek}_band"
+        self.state_keys = (*self.state_keys, f"C_{greek}", f"H_{greek}")
+
+    def _options(self, state: Mapping[str, np.ndarray]) -> np.ndarray:
+        c, h = state[f"C_{self.greek}"], state[f"H_{self.greek}"]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            target = np.where(np.abs(h) > 1e-10, c / h, 0.0)
+        target = np.clip(target, 0.0, self.max_options)
+        held = np.clip(
+            state["option_pos"], target - self.option_band, target + self.option_band
+        )
+        return np.asarray(np.clip(held, 0.0, self.max_options))
+
+
+class StaticOptionPolicy(_BandedOptionPolicy):
+    """Buy ``n_options`` on day 0, never trade them, band-hedge the net delta."""
+
+    name = "static_option"
+
+    def __init__(self, n_options: float, stock_band: float) -> None:
+        super().__init__(stock_band)
+        if not 0.0 <= n_options <= 2.0:
+            raise ValueError(f"n_options must be in [0, 2], got {n_options}.")
+        self.n_options = float(n_options)
+
+    def _options(self, state: Mapping[str, np.ndarray]) -> np.ndarray:
+        return np.full_like(state["model_delta"], self.n_options, dtype=float)
 
 
 class RealizedVolDeltaPolicy:

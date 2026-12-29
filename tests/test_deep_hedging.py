@@ -91,8 +91,6 @@ def test_config_and_env_validation(env_cfg):
         DeepHedgeConfig(objective="sharpe")
     with pytest.raises(ValueError):
         DeepHedgeConfig(alpha=1.5)
-    with pytest.raises(ValueError):
-        risk_loss(torch.zeros(4), DeepHedgeConfig(objective="cvar"))
     legacy = EnvironmentConfig(cash_account=False)
     with pytest.raises(ValueError):
         train_deep_hedger(legacy, DeepHedgeConfig(n_iters=1))
@@ -130,3 +128,17 @@ def test_model_dataset_matches_environment_marks(model):
     obs, info = env.reset(seed=0)
     act = pol.predict(obs, info)
     assert np.shape(act) == (2,) and -1 <= act[0] <= 1 and 0 <= act[1] <= 2
+
+
+def test_cvar_loss_equals_empirical_cvar_of_losses():
+    pnl = torch.as_tensor(np.random.default_rng(0).standard_normal(20_000) * 3 - 5)
+    loss = float(risk_loss(pnl, DeepHedgeConfig(objective="cvar", lam=0.0)))
+    worst = np.sort(pnl.numpy())[:1000]
+    assert loss == pytest.approx(-worst.mean(), rel=1e-3)
+
+
+def test_cvar_gradient_only_flows_through_the_tail():
+    pnl = torch.arange(100, dtype=torch.float64, requires_grad=True)
+    risk_loss(pnl, DeepHedgeConfig(objective="cvar", lam=0.0)).backward()
+    assert pnl.grad is not None
+    assert torch.all(pnl.grad[:4] < 0) and torch.all(pnl.grad[6:] == 0)
