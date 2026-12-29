@@ -396,3 +396,50 @@ def holm_columns(
         suffix = col[2:] if col.startswith("p_") else col
         out[f"{prefix}{suffix}"] = adjusted[:, j]
     return out
+
+
+DiffFn = Callable[[np.ndarray, np.ndarray, StatFn], tuple[Interval, float]]
+"""Paired comparison: ``(a, b, stat) -> (CI of stat(a) - stat(b), p-value)``."""
+
+
+def paired_table(
+    episodes: pd.DataFrame, references: Sequence[str], diff_fn: DiffFn
+) -> pd.DataFrame:
+    """Compare every policy with each reference on std, CVaR 95% and cost.
+
+    One row per unordered (policy, reference) pair, with ``d_*`` (policy minus
+    reference), its CI and the raw p-value, plus ``p_holm_*`` adjusted over the
+    whole table as one family.
+    """
+    _validate_seed_alignment(episodes)
+    by_agent = {
+        str(name): g.sort_values("seed")
+        for name, g in episodes.groupby("agent_type", sort=False)
+    }
+    refs = list(dict.fromkeys(references))
+    missing = [r for r in refs if r not in by_agent]
+    if missing:
+        raise ValueError(f"References not in episodes: {missing}")
+    rows, seen = [], set()
+    for agent, a in by_agent.items():
+        for ref in refs:
+            pair = frozenset((agent, ref))
+            if agent == ref or pair in seen:
+                continue
+            seen.add(pair)
+            b = by_agent[ref]
+            row: dict[str, object] = {"agent_type": agent, "versus": ref}
+            for name, fn, col in (
+                ("std", stat_std, "terminal_pnl"),
+                ("cvar_95", STAT_LIBRARY["cvar_95"], "terminal_pnl"),
+                ("cost", stat_mean, "total_cost"),
+            ):
+                ci, p = diff_fn(a[col].to_numpy(), b[col].to_numpy(), fn)
+                row |= {
+                    f"d_{name}": ci.point,
+                    f"d_{name}_lo": ci.lo,
+                    f"d_{name}_hi": ci.hi,
+                    f"p_{name}": p,
+                }
+            rows.append(row)
+    return holm_columns(pd.DataFrame(rows), ["p_std", "p_cvar_95", "p_cost"])

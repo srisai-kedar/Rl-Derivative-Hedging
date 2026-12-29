@@ -34,6 +34,7 @@ from src.evaluation.backtest import (
 )
 from src.evaluation.frontier import pareto_mask, plot_frontier, summarize
 from src.evaluation.plots import save_figure
+from src.evaluation.uncertainty import paired_bootstrap_diff, paired_table
 from src.training.deep_hedging import (
     DeepHedgeConfig,
     DeepHedgePolicy,
@@ -136,6 +137,11 @@ def main() -> None:
     table["pareto_std"] = pareto_mask(table, risk_col="std_pnl")
     table["pareto_cvar"] = pareto_mask(table, risk_col="neg_cvar")
     table.to_csv(os.path.join(args.output, "frontier.csv"), index=False)
+    paired_table(
+        results.episode_df,
+        ["bs_delta"],
+        lambda a, b, fn: paired_bootstrap_diff(a, b, fn, 10_000),
+    ).to_csv(os.path.join(args.output, "paired_ci.csv"), index=False)
     with open(os.path.join(args.output, "frontier.json"), "w", encoding="utf-8") as f:
         json.dump(
             {

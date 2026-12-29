@@ -5,7 +5,8 @@ price (``pricing="model"``). Policies:
 
 * stock only: BS delta at the current volatility, model delta, no hedge,
   Whalley-Wilmott bands, deep hedging (mean-variance and CVaR);
-* stock + a 60-day ATM call: delta-gamma, delta-vega, deep hedging.
+* stock + a 60-day ATM call: delta-gamma, delta-vega, their tuned no-trade-band
+  versions, a tuned buy-and-hold option hedge, deep hedging.
 
 Stock-only and stock+option policies run in separate environments built from
 the same config and seeds, so every policy sees identical price paths.
@@ -32,6 +33,7 @@ from src.baselines import (
     ModelDeltaPolicy,
     WhalleyWilmottPolicy,
 )
+from src.baselines.tuning import tune_banded_hedges
 from src.evaluation.backtest import (
     BSDeltaPolicy,
     HedgingPolicy,
@@ -40,6 +42,7 @@ from src.evaluation.backtest import (
 )
 from src.evaluation.frontier import pareto_mask, plot_frontier, summarize
 from src.evaluation.plots import save_figure
+from src.evaluation.uncertainty import paired_bootstrap_diff, paired_table
 from src.training.deep_hedging import (
     DeepHedgeConfig,
     DeepHedgePolicy,
@@ -91,7 +94,15 @@ def run_model(
         ZeroHedgePolicy(),
         *(WhalleyWilmottPolicy(env1.K, env1.r, env1.kappa, g) for g in (10.0, 100.0)),
     ]
-    with_option: list[HedgingPolicy] = [DeltaGammaPolicy(), DeltaVegaPolicy()]
+    # Bands and static size are chosen on the deep hedgers' training paths.
+    tuned = tune_banded_hedges(env2, data)
+    tuned.grid.to_csv(os.path.join(out_dir, "tuning.csv"), index=False)
+    logger.info("[%s] best rule-based option hedge: %s", model, tuned.best)
+    with_option: list[HedgingPolicy] = [
+        DeltaGammaPolicy(),
+        DeltaVegaPolicy(),
+        *tuned.policies,
+    ]
     for spec in specs:
         tag = "cvar" if spec.objective == "cvar" else f"mv{spec.lam:g}"
         for env_cfg, prefix, bucket in (
@@ -117,6 +128,31 @@ def run_model(
     table["pareto_cvar"] = pareto_mask(table, risk_col="neg_cvar")
     table.insert(0, "market_model", model)
     table.to_csv(os.path.join(out_dir, "summary.csv"), index=False)
+
+    refs = ["bs_delta", "delta_vega", "delta_gamma", tuned.best]
+    paired = paired_table(
+        episodes,
+        refs,
+        lambda a, b, fn: paired_bootstrap_diff(a, b, fn, 20_000, seed=args.seed),
+    )
+    paired.to_csv(os.path.join(out_dir, "paired_ci.csv"), index=False)
+
+    # Training-seed sensitivity of the headline hedger.
+    if args.extra_seeds:
+        extra: list[HedgingPolicy] = []
+        for seed in args.extra_seeds:
+            spec = dataclasses.replace(specs[-1], seed=seed)
+            logger.info("[%s] training dh2_cvar, seed %d", model, seed)
+            net, _ = train_deep_hedger(env2, spec, dataset=data)
+            extra.append(
+                DeepHedgePolicy(net, env2.K, env2.T, env2.dt, f"dh2_cvar_s{seed}")
+            )
+        r3 = run_backtest(extra, env2, args.n_episodes, seed_offset=args.seed_offset)
+        main_run = r2.episode_df[r2.episode_df["agent_type"] == "dh2_cvar"]
+        seeds = summarize(pd.concat([main_run, r3.episode_df], ignore_index=True))
+        seeds.insert(0, "seed", [args.seed, *args.extra_seeds])
+        seeds.to_csv(os.path.join(out_dir, "seeds.csv"), index=False)
+
     plots = os.path.join(out_dir, "plots")
     title = f"{model.capitalize()}: cost versus risk (dark ring = Pareto-efficient)"
     save_figure(plot_frontier(table, "std_pnl", title=title), plots, "frontier_std")
@@ -133,6 +169,7 @@ def main() -> None:
     ap.add_argument("--train-paths", type=int, default=16384)
     ap.add_argument("--deep-iters", type=int, default=1500)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--extra-seeds", type=int, nargs="*", default=[1, 2])
     ap.add_argument("--output", default="results/model_hedging")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO)
