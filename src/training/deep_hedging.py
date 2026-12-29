@@ -12,8 +12,9 @@ descent on simulated paths.
 Objectives
 ----------
 ``mean_variance``  loss = -E[PnL] + lam * Var[PnL]
-``cvar``           loss = CVaR_alpha(-PnL) via Rockafellar-Uryasev, plus
-                   ``lam * -E[PnL]`` as an optional tie-breaker.
+``cvar``           loss = CVaR_alpha(-PnL) via Rockafellar-Uryasev, with the
+                   inner minimum over the VaR level solved exactly on each
+                   batch, plus ``lam * -E[PnL]`` as an optional tie-breaker.
 """
 
 from __future__ import annotations
@@ -226,6 +227,9 @@ def simulate_model_batch(
         hg = henv._fd_greeks(S, env.S0, h_tau, vol_state)
         out["H"] = hg["price"]
         out["H_delta"] = hg["delta"]
+        # Greeks for tuning the rule-based hedges (src/baselines/tuning.py).
+        out |= {f"H_{k}": hg[k] for k in ("gamma", "vega")}
+        out |= {f"C_{k}": g[k] for k in ("gamma", "vega")}
     return out
 
 
@@ -269,8 +273,12 @@ def historical_batch(
     if env.hedge_option:
         h_tau = tau2 + env.hedge_option_extra_steps * dt
         hg = henv._fd_greeks(S, env.S0, h_tau, iv)
+        cg = henv._fd_greeks(S, env.K, np.maximum(tau2, 1e-8), iv)
         out["H"] = hg["price"]
         out["H_delta"] = hg["delta"]
+        # Greeks for tuning the rule-based hedges (src/baselines/tuning.py).
+        out |= {f"H_{k}": hg[k] for k in ("gamma", "vega")}
+        out |= {f"C_{k}": cg[k] for k in ("gamma", "vega")}
     return out
 
 
@@ -341,15 +349,20 @@ def pathwise_pnl(
     return cash - torch.clamp(S_T - env.K, min=0.0)
 
 
-def risk_loss(
-    pnl: torch.Tensor, cfg: DeepHedgeConfig, w: torch.Tensor | None = None
-) -> torch.Tensor:
-    """Loss to minimise for the configured objective."""
+def risk_loss(pnl: torch.Tensor, cfg: DeepHedgeConfig) -> torch.Tensor:
+    """Loss to minimise for the configured objective.
+
+    CVaR uses ``min_w w + E[(L - w)^+] / alpha`` with ``L = -PnL``. The
+    minimiser ``w`` is the batch VaR, so it is computed directly rather than
+    learned: a learned ``w`` moves at most ``learning_rate`` per Adam step and
+    can stop far short of the VaR, which silently trains on a wider tail than
+    ``alpha``. By the envelope theorem ``w`` needs no gradient.
+    """
     if cfg.objective == "mean_variance":
         return -pnl.mean() + cfg.lam * pnl.var()
-    if w is None:
-        raise ValueError("CVaR objective needs the auxiliary VaR variable w.")
-    cvar = w + torch.relu(-pnl - w).mean() / cfg.alpha
+    loss = -pnl
+    w = torch.quantile(loss.detach(), 1.0 - cfg.alpha)
+    cvar = w + torch.relu(loss - w).mean() / cfg.alpha
     return cvar - cfg.lam * pnl.mean()
 
 
@@ -376,9 +389,7 @@ def train_deep_hedger(
         dataset = simulate_model_batch(env, cfg.n_paths, rng)
     elif env.pricing != "model":
         raise ValueError("GBM deep hedging uses BS marks; pricing must be 'model'.")
-    w = torch.zeros((), requires_grad=True)
-    params = list(model.parameters()) + ([w] if cfg.objective == "cvar" else [])
-    opt = torch.optim.Adam(params, lr=cfg.learning_rate)
+    opt = torch.optim.Adam(model.parameters(), lr=cfg.learning_rate)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg.n_iters)
     history: list[float] = []
     for it in range(cfg.n_iters):
@@ -388,7 +399,7 @@ def train_deep_hedger(
             n_data = dataset["S"].shape[0]
             idx = rng.integers(0, n_data, size=min(cfg.batch_size, n_data))
             batch = _take(dataset, idx)
-        loss = risk_loss(pathwise_pnl(model, env, batch), cfg, w)
+        loss = risk_loss(pathwise_pnl(model, env, batch), cfg)
         opt.zero_grad()
         loss.backward()  # type: ignore[no-untyped-call]
         opt.step()

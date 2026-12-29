@@ -1,62 +1,65 @@
 # RL Derivative Hedging
 
 Hedging a short option under transaction costs, stochastic volatility, jumps
-and real market data. The project compares **deep hedging**, **model-free RL
-(SAC)**, the **Whalley-Wilmott** no-trade band and **Greek hedges**
-(delta, delta-gamma, delta-vega). All of them run in one self-financing
+and S&P 500 / VIX history. The project compares **deep hedging**, **model-free
+RL (SAC)**, the **Whalley-Wilmott** no-trade band, **Greek hedges** (delta,
+delta-gamma, delta-vega) and **cost-aware option hedges tuned on training
+data**. All of them run in one self-financing
 environment, on shared paths, with paired and multiplicity-corrected
 statistics, and every number can be regenerated with `make reproduce`.
 
 **Paper:** [Learning to Hedge Under Frictions](docs/paper/paper.pdf)
-(6 pages; source in [`docs/paper/`](docs/paper/paper.md)).
+(7 pages; source in [`docs/paper/`](docs/paper/paper.md)).
 
 ## Headline results
 
-95% CVaR of terminal P&L (higher is better) and mean transaction cost per
-episode for a short 30-day ATM call. The stock costs 0.1% to trade and the
-60-day hedge option 1% of its premium.
+95% CVaR of terminal P&L (closer to zero is better) and mean transaction cost
+per episode for a short 30-day ATM call. The stock costs 0.1% to trade and the
+60-day hedge option 1% of its premium. Each cell is CVaR / cost.
 
-| Setting | BS delta | Best Greek hedge | Deep hedging | Deep hedging vs best Greek |
-|---|---|---|---|---|
-| GBM, stock only | -1.28 / 0.282 | WW band γ=10: -1.32 / 0.214 | CVaR-trained: -1.27 / 0.255 | same tail risk; WW is cheaper (near-optimal under GBM) |
-| Heston, stock + option | -1.95 / 0.291 | delta-vega: -1.26 / 0.309 | **-0.79 / 0.170** | 38% smaller CVaR loss, 45% lower cost |
-| Merton jumps, stock + option | -6.34 / 0.281 | delta-vega: -4.65 / 0.304 | **-0.86 / 0.226** | 82% smaller CVaR loss, 26% lower cost |
-| **Real S&P 500 / VIX, 2009-2018 (out of sample)** | -1.27 / 0.270 | delta-vega: -0.75 / 0.282 | **-0.47 / 0.159** | 37% smaller CVaR loss, 44% lower cost (Holm p = 0.03) |
+| Setting | BS delta | Best daily Greek hedge | Best tuned rule | Deep hedging | Deep hedging vs best tuned rule |
+|---|---|---|---|---|---|
+| GBM, stock only | -1.28 / 0.282 | (BS delta) | WW band γ=100 (untuned): -1.25 / 0.243 | -1.33 / 0.250 | no gain: WW is near-optimal here |
+| Heston, stock + option | -1.95 / 0.291 | delta-vega: -1.26 / 0.309 | static option: -1.05 / 0.155 | **-0.77** / 0.161 | 27% smaller tail loss (Holm p = 0.007), 4% higher cost |
+| Merton jumps, stock + option | -6.34 / 0.281 | delta-gamma: -2.71 / 0.570 | static option: -0.96 / 0.241 | **-0.76** / 0.227 | 20% smaller tail loss (Holm p = 0.007), 6% lower cost |
+| S&P 500 / VIX, 2009-2018, out of sample (VIX-implied option prices) | -1.27 / 0.270 | delta-vega: -0.75 / 0.282 | static option: -0.61 / 0.154 | **-0.47** / 0.157 | 22% smaller tail loss, **not significant** after Holm (p = 0.42) |
 
-Each cell is CVaR / cost. Simulated settings use 1,000 shared episodes; the
-real-data row uses 498 test windows, with a model trained only on 1999-2008.
-SAC is dominated under GBM (on the frontier and across the robustness grid),
-so it was not carried into the later settings.
+The *static option* rule buys a fixed number of options on day 0, never trades
+them, and hedges the remaining delta with a no-trade band. Its size and band,
+like those of the banded Greek hedges, are chosen on training paths only
+([`src/baselines/tuning.py`](src/baselines/tuning.py)). The WW band is not
+tuned: γ=100 is one point of a fixed sweep, shown because it matches BS delta's
+tail loss at lower cost. Simulated settings use
+1,000 shared episodes; the market-data row uses 498 overlapping test windows
+and models trained only on 1999-2008. In that row the index and VIX are real,
+but **the option prices are computed from VIX, not traded quotes**.
 
-![Out-of-sample frontier on real data](docs/figures/real_data_frontier_cvar.png)
+![Out-of-sample frontier on S&P 500 / VIX data](docs/figures/real_data_frontier_cvar.png)
 
-### Why deep hedging beats Greeks
+### What the results say
 
-- **Greeks are local; risk is global.** Delta, gamma and vega neutralise
-  sensitivities to tiny moves at one instant. Deep hedging optimises the
-  whole distribution of terminal P&L (here its CVaR), so it can prepare for
-  large moves and jumps that no local sensitivity sees. Under Merton jumps
-  that cuts the tail loss by 82% versus delta-vega.
-- **It prices in its own trading costs.** A Greek hedge rebalances to the
-  target every step. Deep hedging learns when a trade is not worth its cost,
-  which gives a no-trade region like Whalley-Wilmott's without being told its
-  form.
-- **It learns how to combine instruments.** With a stock and an option,
-  delta-gamma and delta-vega fix the option position from one sensitivity.
-  The learned policy sizes both legs jointly against the terminal risk, and
-  matches delta-vega's spread under Heston at 45% lower cost.
-- **It learns from what it is trained on, so data matters.** Trained on
-  1999-2008 history it beats delta-vega out of sample. The same network
-  trained on simulated GBM does not.
-- **Why not SAC?** Its per-step reward gives noisy, delayed credit for a
-  terminal risk measure. Deep hedging takes the exact gradient of that
-  measure through the P&L. Here it reaches a better policy in 1,500 gradient
-  steps than SAC does in 300k environment steps.
+- **Most of the gain over textbook Greeks comes from trading less.** Daily
+  delta-vega is an easy target. A tuned buy-and-hold option hedge already
+  closes much of the gap to deep hedging, at about the same cost.
+- **Deep hedging still adds something under Heston and jumps.** Greeks are
+  local; deep hedging optimises the whole P&L distribution, sizes both legs
+  jointly and learns when a trade is not worth its cost. That is worth another
+  20-27% of tail loss over the best tuned rule. Its P&L spread is not always
+  smaller: under Heston it is wider than delta-vega's (0.45 versus 0.39).
+- **On market data the evidence is suggestive, not conclusive.** The point
+  estimate favours deep hedging for all five training seeds, and its cost
+  saving over delta-vega (44%) is significant. Its tail-loss edge is not, after
+  a Holm correction: p = 0.056 versus delta-vega and 0.42 versus the static
+  rule.
+- **Risk-averse SAC roughly rediscovers delta hedging.** With λ = 3 it reaches
+  std 0.47 and CVaR -1.36 at BS delta's cost (0.433, -1.28), slightly but
+  significantly worse. It does not find the cheaper no-trade region.
+  The budgets are very different: SAC sees 300k environment steps, while each
+  deep hedger sees about 369 million simulated steps (1,500 batches of 8,192
+  paths of 30 days), plus exact gradients through the P&L.
 
-**What does not hold up:** under plain GBM, Whalley-Wilmott remains the
-frontier. A realized-volatility feature looks helpful on real data, but it is
-not significant after a Holm correction (adjusted p = 0.08). See
-[Known Limitations](#known-limitations).
+See [Known Limitations](#known-limitations) and the
+[2026-12-29 corrections](RESULTS.md#corrections-and-stronger-baselines-2026-12-29).
 
 ## The Problem
 
@@ -76,41 +79,41 @@ the P&L of the hedged short-option portfolio after costs.
 
 ## Key Results in detail
 
-**Real data, out of sample.** Trained on 1999-2008 S&P 500 / VIX history and
-tested on 2009-2018, a deep hedger using the stock and a 60-day option cuts
-the 95% CVaR loss to 0.47, versus 0.75 for delta-vega and 1.27 for BS delta,
-at 44% lower transaction cost than delta-vega. Both gains survive a Holm
-correction over all 72 paired block-bootstrap tests. Adding a realized-vol
-feature lowers the loss further, to 0.42, but that version's edge over
-delta-vega does not clear the Holm bar (adjusted p = 0.08). The same network
-trained on simulated paths does not transfer. Details:
-[RESULTS.md](RESULTS.md#real-data-backtest-sp-500-and-vix-2009-2018-out-of-sample-2026-12-05).
+**S&P 500 / VIX, out of sample.** Trained on 1999-2008 and tested on
+2009-2018, a deep hedger using the stock and a 60-day option has a 95% CVaR
+loss of 0.47, versus 0.61 for the best tuned rule, 0.75 for delta-vega and 1.27
+for BS delta. Over the 126 paired block-bootstrap tests, the gain over BS delta
+survives a Holm correction; the gains over delta-vega (p = 0.056) and the tuned
+rule (p = 0.42) do not. Five training seeds give losses between 0.46 and 0.50.
+The same network trained on simulated paths does not transfer.
 
 **Robustness, corrected for multiple testing.** Over a 6 x 6 grid of
 volatility (10-40%) and cost rate (0-1%), with 540 paired tests against BS
-delta Holm-corrected as one family, the CVaR-trained deep hedger and a
-Whalley-Wilmott band are never significantly worse on 95% CVaR. They beat BS
-delta on CVaR in 10 cells each, all at cost rates of 0.2% or more, and cut
-transaction cost in all 30 cells with non-zero costs. Risk-averse SAC is worse
-on P&L std in 32 of 36 cells. Details:
-[RESULTS.md](RESULTS.md#multiple-testing-and-reproducibility-2026-12-05).
+delta Holm-corrected as one family:
+
+| Policy | CVaR better / worse / n.s. | Std better / worse / n.s. | Cheaper cells |
+|---|---|---|---|
+| Deep hedge (CVaR) | 10 / 0 / 26 | 6 / **21** / 9 | 30 of 30 |
+| WW band, γ=100 | 10 / 0 / 26 | 3 / 9 / 24 | 30 of 30 |
+| SAC, λ=3 | 2 / 12 / 22 | 1 / 27 / 8 | 10 of 30 |
+
+The deep hedger and the WW band protect the tail at least as well as BS delta
+everywhere, and better at cost rates of 0.5% and above. The price is a wider
+P&L spread: the deep hedger's std is significantly *worse* in 21 of 36 cells.
 
 ![Holm verdicts over the grid](docs/figures/robustness_holm_cvar.png)
 
 **Stochastic volatility and jumps (model-consistent pricing).** With the
-option marked under its own model and a 60-day ATM call available as a second
-instrument, a deep-hedging policy cuts the 95% CVaR loss versus Black-Scholes
-delta from 1.95 to 0.79 under Heston and from 6.34 to 0.86 under Merton jumps,
-at lower transaction cost, and beats delta-vega hedging on tail risk and cost
-in both. Details:
-[RESULTS.md](RESULTS.md#model-consistent-pricing-and-option-hedging-2026-12-05).
+option marked under its own model and a 60-day ATM call as a second
+instrument, deep hedging cuts the 95% CVaR loss versus BS delta from 1.95 to
+0.77 under Heston and from 6.34 to 0.76 under Merton jumps. Against the best
+tuned rule the gain is 27% and 20%.
 
-**Cost-versus-risk frontier (1,000 shared episodes, self-financing accounting).**
-A Whalley-Wilmott no-trade band and a deep-hedging policy trained pathwise on
-CVaR both cut transaction cost versus Black-Scholes delta (by 24% and 10%) at a
-95% CVaR that is statistically indistinguishable from it. SAC with a
-risk-averse reward cuts its own P&L std by 68% but is still dominated. Details:
-[RESULTS.md](RESULTS.md#cost-versus-risk-frontier-2026-12-05).
+**Cost-versus-risk frontier (GBM, 1,000 shared episodes).** The WW band
+(γ=10) and a CVaR-trained deep hedger cut transaction cost versus BS delta by
+24% and 12% at a 95% CVaR that is statistically indistinguishable from it.
+
+Details for all of these: [RESULTS.md](RESULTS.md#corrections-and-stronger-baselines-2026-12-29).
 
 ![Cost versus risk frontier](docs/figures/frontier_std.png)
 
@@ -123,11 +126,15 @@ risk-averse reward cuts its own P&L std by 68% but is still dominated. Details:
 ## Architecture
 
 ```text
-Simulation (GBM) -> Gymnasium Env -> SAC Agent -> Evaluation -> Dashboard
-      |                 |                            |
-Black-Scholes      Reward: P&L             RL vs BS Comparison
-Greeks             minus tx cost           Robustness Tests
-                                           Plotly Charts
+Simulation (GBM, Heston, Merton)  --\
+                                     >-- HedgingEnv (self-financing P&L)
+S&P 500 / VIX windows             --/            |
+                                                 |
+   Deep hedging (pathwise gradients) --\         |
+   SAC (Stable-Baselines3)           ---+-- policies --> shared-seed backtest
+   WW band, Greeks, tuned rules      --/                      |
+                                          paired bootstrap + Holm, frontier
+                                          plots, Streamlit dashboard
 ```
 
 Two separations are intentional:
@@ -147,7 +154,11 @@ pip install -e .
 pip install -r requirements-dev.txt
 ```
 
-For reproducible runtime installs, use the hashed lockfile matching the Python
+On Linux the default PyPI `torch` wheel includes CUDA. For the smaller CPU
+build, run `pip install torch --index-url https://download.pytorch.org/whl/cpu`
+first.
+
+For reproducible runtime installs (CPU `torch`), use the hashed lockfile matching the Python
 minor version: `pip install -r requirements-py311.lock.txt` or
 `pip install -r requirements-py312.lock.txt`.
 
@@ -158,14 +169,14 @@ make reproduce
 ```
 
 This downloads the trained SAC checkpoints from the
-[v1.0.0 release](https://github.com/srisai-kedar/Rl-Derivative-Hedging/releases/tag/v1.0.0)
+[v1.1.0 release](https://github.com/srisai-kedar/Rl-Derivative-Hedging/releases/tag/v1.1.0)
 (skipped if they are already under `checkpoints/`), checks every file against
 the SHA-256 values in [`release/MANIFEST.json`](release/MANIFEST.json), then
 regenerates each headline table and compares it with
 [`reference_results/`](reference_results/). The steps are the SAC evaluation,
 the frontier, Heston/Merton, the real-data backtest and the Holm-corrected
 grid. Deep hedgers are retrained from fixed seeds, so on a CPU the full run
-can take an hour or more. On the same machine the regenerated tables are
+can take a few hours. On the same machine the regenerated tables are
 bit-identical to the reference. `make verify` re-runs only the comparison.
 To retrain SAC as well, use `python -m src.training.train --config
 configs/release/<run>.yaml` for each run.
@@ -189,7 +200,9 @@ block inherits unspecified environment values. Supported environment keys are:
 `kappa` at the top level remains the proportional transaction-cost coefficient.
 Heston's variance mean-reversion speed uses the backward-compatible
 `market_model_kwargs.kappa` key. The callback block supports `eval_seed_base`
-for fixed-seed callback evaluation.
+for fixed-seed callback evaluation. `best_model.zip` is the checkpoint with the
+highest mean *training objective* (`eval/mean_objective`) on those paths; raw
+P&L is logged as `eval/mean_reward`.
 
 ### Observation modes
 
@@ -269,7 +282,7 @@ objective, and a manifest.
 
 ```bash
 python -m src.training.deep_hedging --objective cvar --lam 0 --output results/dh_cvar.pt
-make frontier SAC="0=checkpoints/sac_p0_20261205_100650 3=checkpoints/sac_ra3_20261205_110303"
+make frontier SAC="0=checkpoints/sac_p0_<stamp> 3=checkpoints/sac_ra3_<stamp>"
 ```
 
 `experiments/frontier.py` evaluates BS delta, no hedge, SAC checkpoints,
@@ -285,7 +298,10 @@ make model-hedging
 
 `experiments/model_hedging.py` prices the option under each model, trains
 deep hedgers with and without the hedge option, and compares them with BS
-delta, model delta, Whalley-Wilmott, delta-gamma and delta-vega hedges.
+delta, model delta, Whalley-Wilmott, delta-gamma, delta-vega and the tuned
+banded and static option hedges. It writes `summary.csv`, paired CIs with Holm
+p-values (`paired_ci.csv`), the tuning grid (`tuning.csv`) and results for
+extra training seeds (`seeds.csv`).
 
 ### 7. Real-data backtest
 
@@ -300,7 +316,7 @@ policy on 2009-2018 with `HistoricalHedgingEnv`.
 ### 8. Holm-corrected robustness grid
 
 ```bash
-make robustness-tests SAC="3=checkpoints/sac_ra3_20261205_110303"
+make robustness-tests SAC="3=checkpoints/sac_ra3_<stamp>"
 ```
 
 `experiments/robustness_tests.py` runs every policy on shared seeds in each
@@ -330,7 +346,7 @@ rl-derivative-hedging/
 |-- src/
 |   |-- finance/          Black-Scholes, Heston and Merton pricing, Greeks, costs
 |   |-- simulation/       GBM, Heston, and Merton price-path generators
-|   |-- baselines/        Whalley-Wilmott band, model delta, delta-gamma/vega
+|   |-- baselines/        Whalley-Wilmott band, Greek hedges, tuned banded/static hedges
 |   |-- data/             S&P 500 / VIX loader and episode windows
 |   |-- envs/             Gymnasium hedging environment and historical replay
 |   |-- training/         SAC training, deep hedging, env factory, callbacks, HPO
@@ -388,10 +404,12 @@ Plotly keep the project Python-native while still supporting interactive charts.
 ## Known Limitations
 
 - The option tested is a European call on a single underlying.
-- Real-data tests mark options at VIX on a flat surface rather than at traded
-  option quotes, and use the S&P 500 index (1999-2018) rather than SPY.
-- The current SAC checkpoint is undertrained relative to the analytical baseline
-  on risk metrics; more training or HPO is needed before claiming improvement.
+- The market-data backtest is semi-synthetic: the index and VIX are real, but
+  options are marked at VIX on a flat surface rather than at traded quotes. It
+  uses the S&P 500 index (1999-2018), not SPY.
+- SAC uses one training seed and 300k steps per setting. A larger budget or a
+  terminal-risk formulation may do better.
+- The Heston and Merton hedgers know the true model parameters.
 - Transaction costs are proportional only and do not include nonlinear market
   impact.
 

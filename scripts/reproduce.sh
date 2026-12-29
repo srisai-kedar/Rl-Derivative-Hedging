@@ -7,7 +7,7 @@
 #
 # SAC policies are loaded from the release (300k steps each; retrain with
 # configs/release/*.yaml if you want to). Deep hedgers are retrained from fixed
-# seeds, which takes a few minutes per experiment on a CPU.
+# seeds (26 networks), so the full run takes a few hours on a CPU.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

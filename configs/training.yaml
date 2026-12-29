@@ -45,7 +45,8 @@ vec_normalize:
 
 callbacks:
   eval_freq: 50_000
-  n_eval_episodes: 100
+  n_eval_episodes: 200
+  eval_seed_base: 1_000_000  # fixed validation paths, disjoint from test seeds 0..999
   save_freq: 100_000
   verbose: 1
 

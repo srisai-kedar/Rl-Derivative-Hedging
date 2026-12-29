@@ -154,3 +154,32 @@ def test_robustness_paired_tests_small_grid():
     assert (std["verdict"] == "worse").all()
     cost0 = tests[(tests["metric"] == "mean_cost") & (tests["kappa"] == 0.0)]
     assert cost0["verdict"].item() == "n.s."
+
+
+def test_paired_table_compares_each_pair_once_and_adjusts_all_tests():
+    from src.evaluation.uncertainty import paired_bootstrap_diff, paired_table
+
+    rng = np.random.default_rng(0)
+    base = rng.standard_normal(200)
+    frames = [
+        pd.DataFrame(
+            {
+                "agent_type": name,
+                "seed": np.arange(200),
+                "terminal_pnl": base * scale,
+                "total_cost": rng.uniform(size=200),
+            }
+        )
+        for name, scale in (("ref1", 1.0), ("ref2", 2.0), ("x", 0.5))
+    ]
+
+    def diff(a, b, fn):
+        return paired_bootstrap_diff(a, b, fn, 500)
+
+    table = paired_table(pd.concat(frames), ["ref1", "ref2", "ref1"], diff)
+    assert len(table) == 3  # ref1-ref2 once, x-ref1, x-ref2
+    x = table[(table["agent_type"] == "x") & (table["versus"] == "ref1")].iloc[0]
+    assert x["d_std"] < 0 and x["d_cvar_95"] > 0
+    assert (table["p_holm_std"] >= table["p_std"]).all()
+    with pytest.raises(ValueError):
+        paired_table(pd.concat(frames), ["nope"], diff)

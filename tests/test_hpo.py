@@ -129,6 +129,22 @@ def test_run_hpo_resumes_and_writes_metadata(
     assert '"mean_minus_lambda_std"' in metadata
 
 
+@pytest.mark.parametrize(
+    ("storage", "expected"),
+    [
+        ("sqlite:///hpo.db", "hpo.db.metadata.json"),
+        ("sqlite:////data/hpo.db", "/data/hpo.db.metadata.json"),
+        ("sqlite:///C:/data/hpo.db", "C:/data/hpo.db.metadata.json"),
+        ("sqlite:////C:/data/hpo.db", "C:/data/hpo.db.metadata.json"),
+    ],
+)
+def test_sqlite_metadata_sits_next_to_the_database(storage, expected):
+    from src.training.hpo import _sqlite_metadata_path
+
+    path = _sqlite_metadata_path(storage)
+    assert path is not None and path.as_posix() == expected
+
+
 @pytest.mark.slow
 def test_hpo_objective_single_trial(fast_training_config):
     """One HPO trial must complete without error and return a finite float."""

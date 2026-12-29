@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -134,7 +135,9 @@ def _sqlite_metadata_path(storage: str | None) -> Path | None:
     if not storage or not storage.startswith("sqlite:///"):
         return None
     database = storage.removeprefix("sqlite:///")
-    if database.startswith("/"):
+    # "sqlite:////abs/x.db" is the absolute path "/abs/x.db"; only a Windows
+    # drive path ("/C:/x.db") carries an extra leading slash.
+    if re.match(r"/[A-Za-z]:", database):
         database = database[1:]
     return Path(database).with_name(f"{Path(database).name}.metadata.json")
 

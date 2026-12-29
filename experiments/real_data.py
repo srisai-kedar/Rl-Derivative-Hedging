@@ -5,7 +5,9 @@ at 100, hedging a short 30-day ATM call marked with Black-Scholes at VIX / 100.
 Deep hedgers are trained either on simulated GBM paths or on 1999-2008
 windows, then everything is tested on 2009-2018 windows that no hedger saw
 during training. Test windows start every ``--test-stride`` days and overlap,
-so paired confidence intervals use a circular block bootstrap.
+so paired confidence intervals use a circular block bootstrap. Rule-based
+option hedges with no-trade bands are tuned on the training windows, so the
+learned hedger faces cost-aware competition as well as daily Greek hedges.
 
 Example::
 
@@ -29,6 +31,7 @@ from src.baselines import (
     RealizedVolDeltaPolicy,
     WhalleyWilmottPolicy,
 )
+from src.baselines.tuning import tune_banded_hedges
 from src.data import load_market_data, make_windows
 from src.envs.historical_env import HistoricalHedgingEnv
 from src.evaluation.backtest import (
@@ -40,13 +43,7 @@ from src.evaluation.backtest import (
 from src.evaluation.frontier import pareto_mask, plot_frontier, summarize
 from src.evaluation.metrics import compute_cvar
 from src.evaluation.plots import save_figure
-from src.evaluation.uncertainty import (
-    block_bootstrap_diff,
-    holm_columns,
-    make_stat_cvar,
-    stat_mean,
-    stat_std,
-)
+from src.evaluation.uncertainty import block_bootstrap_diff, paired_table
 from src.training.deep_hedging import (
     DeepHedgeConfig,
     DeepHedgePolicy,
@@ -71,6 +68,7 @@ def main() -> None:
     ap.add_argument("--deep-iters", type=int, default=1500)
     ap.add_argument("--sim-paths", type=int, default=16384)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--extra-seeds", type=int, nargs="*", default=[1, 2, 3, 4])
     ap.add_argument("--output", default="results/real_data")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO)
@@ -104,7 +102,15 @@ def main() -> None:
         WhalleyWilmottPolicy(base.K, base.r, base.kappa, 10.0),
         WhalleyWilmottPolicy(base.K, base.r, base.kappa, 100.0),
     ]
-    option: list[HedgingPolicy] = [DeltaGammaPolicy(), DeltaVegaPolicy()]
+    # Bands and static size are chosen on the training windows only.
+    tuned = tune_banded_hedges(env2, datasets["hist"])
+    tuned.grid.to_csv(os.path.join(args.output, "tuning.csv"), index=False)
+    logger.info("best rule-based option hedge on training data: %s", tuned.best)
+    option: list[HedgingPolicy] = [
+        DeltaGammaPolicy(),
+        DeltaVegaPolicy(),
+        *tuned.policies,
+    ]
     runs = [("sim", False), ("hist", False), ("hist", True)]
     for source, use_rv in runs:
         for env_cfg, prefix, bucket in ((env1, "dh", stock), (env2, "dh2", option)):
@@ -143,33 +149,32 @@ def main() -> None:
     table["pareto_cvar"] = pareto_mask(table, risk_col="neg_cvar")
     table.to_csv(os.path.join(args.output, "summary.csv"), index=False)
 
-    # Paired block-bootstrap CIs versus the two classical references.
-    cvar = make_stat_cvar(0.05)
-    rows = []
-    for agent in table["agent_type"]:
-        a = episodes[episodes.agent_type == agent].sort_values("seed")
-        for ref in ("bs_delta", "delta_vega"):
-            if agent == ref:
-                continue
-            b = episodes[episodes.agent_type == ref].sort_values("seed")
-            row = {"agent_type": agent, "versus": ref}
-            for name, fn, col in (
-                ("std", stat_std, "terminal_pnl"),
-                ("cvar_95", cvar, "terminal_pnl"),
-                ("cost", stat_mean, "total_cost"),
-            ):
-                ci, p = block_bootstrap_diff(
-                    a[col].to_numpy(), b[col].to_numpy(), fn, block=6, seed=args.seed
-                )
-                row |= {
-                    f"d_{name}": ci.point,
-                    f"d_{name}_lo": ci.lo,
-                    f"d_{name}_hi": ci.hi,
-                    f"p_{name}": p,
-                }
-            rows.append(row)
-    paired = holm_columns(pd.DataFrame(rows), ["p_std", "p_cvar_95", "p_cost"])
+    # Paired block-bootstrap CIs versus the textbook references and the best
+    # rule-based option hedge (chosen on training windows).
+    def diff(a, b, fn):  # type: ignore[no-untyped-def]
+        return block_bootstrap_diff(a, b, fn, block=6, n_boot=20_000, seed=args.seed)
+
+    refs = ["bs_delta", "delta_vega", tuned.best]
+    paired = paired_table(episodes, refs, diff)
     paired.to_csv(os.path.join(args.output, "paired_ci.csv"), index=False)
+
+    # Training-seed sensitivity of the headline hedger.
+    if args.extra_seeds:
+        extra: list[HedgingPolicy] = []
+        for seed in args.extra_seeds:
+            spec = DeepHedgeConfig(
+                objective="cvar", lam=0.0, n_iters=args.deep_iters, seed=seed
+            )
+            logger.info("training dh2_hist, seed %d", seed)
+            net, _ = train_deep_hedger(env2, spec, dataset=datasets["hist"])
+            extra.append(
+                DeepHedgePolicy(net, base.K, base.T, base.dt, f"dh2_hist_s{seed}")
+            )
+        r3 = run_backtest(extra, env2, n, env_factory=factory(env2)).episode_df
+        main_run = r2.episode_df[r2.episode_df["agent_type"] == "dh2_hist"]
+        seeds = summarize(pd.concat([main_run, r3], ignore_index=True))
+        seeds.insert(0, "seed", [args.seed, *args.extra_seeds])
+        seeds.to_csv(os.path.join(args.output, "seeds.csv"), index=False)
 
     # Worst historical episodes (crisis windows) per policy.
     crisis = (

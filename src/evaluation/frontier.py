@@ -15,7 +15,8 @@ import plotly.graph_objects as go
 
 from src.evaluation.metrics import compute_cvar
 
-# Categorical slots 1-8 of the validated light palette, fixed order.
+# Categorical slots 1-8 of the validated light palette, fixed order, plus a
+# neutral gray for the tuned rule-based hedges.
 FAMILY_STYLE: dict[str, dict[str, str]] = {
     "sac": {"label": "SAC (RL)", "color": "#257de0", "symbol": "circle"},
     "deep_hedge": {"label": "Deep hedging", "color": "#f47230", "symbol": "diamond"},
@@ -35,6 +36,11 @@ FAMILY_STYLE: dict[str, dict[str, str]] = {
         "label": "Delta-vega / delta-gamma (stock + option)",
         "color": "#6a4ce2",
         "symbol": "hexagon",
+    },
+    "banded_option": {
+        "label": "Tuned banded / static option hedge",
+        "color": "#6b7280",
+        "symbol": "hexagon2",
     },
     "deep_hedge_option": {
         "label": "Deep hedging (stock + option)",
@@ -57,6 +63,9 @@ _EXACT = {
     "rv_delta": "model_delta",
     "delta_gamma": "greek_option",
     "delta_vega": "greek_option",
+    "delta_vega_band": "banded_option",
+    "delta_gamma_band": "banded_option",
+    "static_option": "banded_option",
 }
 
 

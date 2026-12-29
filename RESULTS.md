@@ -16,6 +16,214 @@ Training duration represented by checkpoint: 300,000 environment steps
 Evaluation episodes: 1,000 shared seeds per policy  
 Robustness sweep: 200 episodes per `(kappa, sigma)` pair
 
+## Corrections and stronger baselines (2026-12-29)
+
+This section holds the **current results**. An audit found the problems below,
+so every experiment was re-run. The sections further down dated 2026-12-05 or
+earlier are kept as a record; where they disagree, this section is right.
+
+### What changed
+
+1. **SAC checkpoint selection.** `best_model.zip` was chosen on raw mean P&L,
+   even for risk-averse runs. With `mu > r`, unhedged stock earns more on
+   average, so this favoured policies that hedge less. The published λ = 0.3
+   and λ = 3 models were from step 50,000 of 300,000. Checkpoints are now
+   chosen on the training objective, on 200 fixed validation paths that are
+   disjoint from the test seeds, every 25,000 steps. SAC was retrained: the
+   λ = 3 std falls from 0.84 to 0.47.
+2. **CVaR training.** The Rockafellar-Uryasev VaR level was a learned scalar
+   starting at 0 with learning rate 1e-3. It could not travel far enough (about
+   0.63 against a true VaR of 1.30 under GBM), so training weighted a wider
+   tail than 5%. The level is now the exact batch VaR.
+3. **Cost-aware option baselines.** Daily delta-vega and delta-gamma pay to
+   rebalance two instruments every day. The new rules add no-trade bands, or
+   buy a fixed number of options once and never trade them. Bands and sizes are
+   grid-searched for CVaR on training paths only (`src/baselines/tuning.py`,
+   `tuning.csv`).
+4. **Merton comparison.** The best daily Greek hedge under Merton is
+   delta-gamma (-2.71), not delta-vega (-4.65) as the README stated.
+5. **Reporting.** Paired CIs, Holm p-values and extra training seeds are now
+   written by the experiments themselves.
+
+### GBM frontier (stock only)
+
+| Policy | Mean P&L | Std P&L | CVaR 95% | Mean cost |
+|---|---:|---:|---:|---:|
+| BS delta | -0.267 | 0.433 | -1.278 | 0.282 |
+| No hedge | -0.442 | 4.778 | -13.831 | 0.000 |
+| SAC, λ=0 | -0.098 | 2.673 | -7.002 | 0.250 |
+| SAC, λ=0.03 | -0.168 | 2.136 | -5.753 | 0.294 |
+| SAC, λ=0.3 | -0.240 | 0.632 | -1.573 | 0.234 |
+| SAC, λ=3 | -0.270 | 0.466 | -1.362 | 0.282 |
+| Deep hedging, MV λ=0.03 | -0.075 | 1.486 | -3.884 | 0.196 |
+| Deep hedging, MV λ=0.3 | -0.202 | 0.517 | -1.423 | 0.238 |
+| Deep hedging, stock, MV λ=3 | -0.237 | 0.470 | -1.311 | 0.263 |
+| Deep hedging, stock, CVaR | -0.233 | 0.521 | -1.330 | 0.250 |
+| WW band, γ=0.01 | -0.225 | 1.798 | -3.451 | 0.130 |
+| WW band, γ=0.1 | -0.177 | 0.950 | -1.936 | 0.154 |
+| WW band, γ=1 | -0.178 | 0.634 | -1.534 | 0.181 |
+| WW band, γ=10 | -0.200 | 0.500 | -1.320 | 0.214 |
+| WW band, γ=100 | -0.227 | 0.451 | -1.254 | 0.243 |
+| WW band, γ=1000 | -0.246 | 0.437 | -1.256 | 0.262 |
+
+Against BS delta (paired bootstrap, 45 tests in one Holm family):
+
+| Policy | Versus | Δ std | Δ CVaR 95% | Δ cost | Holm p (CVaR) |
+|---|---|---|---|---|---:|
+| WW band, γ=10 | BS delta | +0.067 [0.052, 0.083] | -0.042 [-0.114, 0.025] | -0.068 [-0.070, -0.066] | 1.000 |
+| WW band, γ=100 | BS delta | +0.018 [0.010, 0.027] | +0.024 [-0.018, 0.066] | -0.039 [-0.040, -0.038] | 1.000 |
+| Deep hedging, stock, CVaR | BS delta | +0.088 [0.068, 0.110] | -0.052 [-0.157, 0.048] | -0.032 [-0.033, -0.032] | 1.000 |
+| Deep hedging, stock, MV λ=3 | BS delta | +0.037 [0.023, 0.052] | -0.032 [-0.103, 0.035] | -0.019 [-0.020, -0.018] | 1.000 |
+| SAC, λ=0.3 | BS delta | +0.199 [0.172, 0.226] | -0.295 [-0.412, -0.179] | -0.048 [-0.050, -0.047] | 0.005 |
+| SAC, λ=3 | BS delta | +0.033 [0.023, 0.043] | -0.084 [-0.137, -0.032] | -0.000 [-0.001, 0.001] | 0.018 |
+
+- WW is still the frontier. The CVaR deep hedger is 12% cheaper than BS delta
+  at an equal tail, with a wider spread.
+- Risk-averse SAC now lands close to BS delta: slightly but significantly
+  worse on std and CVaR, at the same cost. The earlier conclusion that SAC
+  fails to hedge was mostly a checkpoint-selection artefact. It still does not
+  find the no-trade region, and it uses one seed and 300k environment steps
+  (each deep hedger sees about 369 million simulated steps).
+
+### Heston (stock + option)
+
+| Policy | Mean P&L | Std P&L | CVaR 95% | Mean cost |
+|---|---:|---:|---:|---:|
+| BS delta | -0.301 | 0.692 | -1.951 | 0.291 |
+| Model delta | -0.286 | 0.768 | -2.096 | 0.294 |
+| No hedge | -0.613 | 4.079 | -10.594 | 0.000 |
+| WW band, γ=10 | -0.239 | 0.720 | -1.901 | 0.224 |
+| WW band, γ=100 | -0.263 | 0.700 | -1.913 | 0.253 |
+| Deep hedging, stock, MV λ=3 | -0.308 | 0.682 | -1.945 | 0.261 |
+| Deep hedging, stock, CVaR | -0.297 | 0.705 | -1.860 | 0.246 |
+| Delta-gamma, daily | -0.676 | 1.225 | -2.976 | 0.669 |
+| Delta-vega, daily | -0.311 | 0.388 | -1.262 | 0.309 |
+| Delta-vega, tuned band | -0.230 | 0.404 | -1.135 | 0.225 |
+| Delta-gamma, tuned band | -0.251 | 0.751 | -1.684 | 0.260 |
+| Static option, tuned | -0.167 | 0.499 | -1.046 | 0.155 |
+| Deep hedging, stock + option, MV λ=3 | -0.164 | 0.363 | -0.937 | 0.196 |
+| **Deep hedging, stock + option, CVaR** | -0.128 | 0.450 | -0.766 | 0.161 |
+
+| Policy | Versus | Δ std | Δ CVaR 95% | Δ cost | Holm p (CVaR) |
+|---|---|---|---|---|---:|
+| Deep hedging, stock + option, CVaR | BS delta | -0.242 [-0.286, -0.200] | +1.186 [1.018, 1.362] | -0.130 [-0.133, -0.126] | 0.007 |
+| Deep hedging, stock + option, CVaR | Delta-vega, daily | +0.062 [0.034, 0.089] | +0.496 [0.381, 0.611] | -0.148 [-0.154, -0.142] | 0.007 |
+| Deep hedging, stock + option, CVaR | Delta-gamma, daily | -0.775 [-0.824, -0.728] | +2.210 [1.997, 2.418] | -0.508 [-0.533, -0.484] | 0.007 |
+| Deep hedging, stock + option, CVaR | Static option, tuned | -0.049 [-0.066, -0.032] | +0.280 [0.220, 0.344] | +0.006 [0.005, 0.007] | 0.007 |
+
+Training-seed sensitivity of the CVaR deep hedger:
+
+| Training seed | Std P&L | CVaR 95% | Mean cost |
+|---:|---:|---:|---:|
+| 0 | 0.450 | -0.766 | 0.161 |
+| 1 | 0.448 | -0.763 | 0.160 |
+| 2 | 0.448 | -0.760 | 0.162 |
+
+### Merton jumps (stock + option)
+
+| Policy | Mean P&L | Std P&L | CVaR 95% | Mean cost |
+|---|---:|---:|---:|---:|
+| BS delta | -0.328 | 1.632 | -6.343 | 0.281 |
+| Model delta | -0.321 | 1.629 | -6.354 | 0.277 |
+| No hedge | -0.399 | 5.198 | -15.276 | 0.000 |
+| WW band, γ=10 | -0.255 | 1.624 | -6.151 | 0.214 |
+| WW band, γ=100 | -0.286 | 1.628 | -6.258 | 0.243 |
+| Deep hedging, stock, MV λ=3 | -0.299 | 1.537 | -5.711 | 0.239 |
+| Deep hedging, stock, CVaR | -0.289 | 1.735 | -5.132 | 0.197 |
+| Delta-gamma, daily | -0.624 | 0.948 | -2.711 | 0.570 |
+| Delta-vega, daily | -0.352 | 1.275 | -4.654 | 0.304 |
+| Delta-vega, tuned band | -0.248 | 1.169 | -4.046 | 0.199 |
+| Delta-gamma, tuned band | -0.345 | 0.681 | -1.928 | 0.304 |
+| Static option, tuned | -0.241 | 0.475 | -0.955 | 0.241 |
+| Deep hedging, stock + option, MV λ=3 | -0.205 | 0.410 | -1.063 | 0.206 |
+| **Deep hedging, stock + option, CVaR** | -0.233 | 0.472 | -0.762 | 0.227 |
+
+| Policy | Versus | Δ std | Δ CVaR 95% | Δ cost | Holm p (CVaR) |
+|---|---|---|---|---|---:|
+| Deep hedging, stock + option, CVaR | BS delta | -1.160 [-1.442, -0.863] | +5.581 [4.059, 6.924] | -0.054 [-0.059, -0.048] | 0.007 |
+| Deep hedging, stock + option, CVaR | Delta-vega, daily | -0.804 [-1.075, -0.514] | +3.892 [2.676, 5.072] | -0.077 [-0.083, -0.071] | 0.007 |
+| Deep hedging, stock + option, CVaR | Delta-gamma, daily | -0.476 [-0.730, -0.224] | +1.949 [1.141, 2.889] | -0.343 [-0.356, -0.330] | 0.007 |
+| Deep hedging, stock + option, CVaR | Static option, tuned | -0.004 [-0.038, 0.031] | +0.193 [0.114, 0.284] | -0.014 [-0.014, -0.013] | 0.007 |
+
+Training-seed sensitivity of the CVaR deep hedger:
+
+| Training seed | Std P&L | CVaR 95% | Mean cost |
+|---:|---:|---:|---:|
+| 0 | 0.472 | -0.762 | 0.227 |
+| 1 | 0.481 | -0.753 | 0.227 |
+| 2 | 0.470 | -0.751 | 0.230 |
+
+Each model's paired table is one Holm family of 138 tests. The best rule on
+training paths is the static option in both models. Deep hedging beats it on
+CVaR by 27% (Heston) and 20% (Merton). Under Heston its std is wider than daily
+delta-vega's.
+
+### S&P 500 / VIX, 2009-2018 (out of sample, VIX-implied option prices)
+
+| Policy | Mean P&L | Std P&L | CVaR 95% | Mean cost |
+|---|---:|---:|---:|---:|
+| BS delta | 0.281 | 0.593 | -1.267 | 0.270 |
+| BS delta (realized vol) | 0.212 | 0.657 | -1.418 | 0.299 |
+| No hedge | 0.095 | 2.754 | -6.798 | 0.000 |
+| WW band, γ=10 | 0.362 | 0.662 | -1.425 | 0.201 |
+| WW band, γ=100 | 0.327 | 0.619 | -1.340 | 0.228 |
+| Deep hedging, stock, trained on simulation | 0.338 | 0.643 | -1.462 | 0.242 |
+| Deep hedging, stock, trained on 1999-2008 | 0.336 | 0.785 | -1.733 | 0.189 |
+| Deep hedging, stock, 1999-2008 + realized vol | 0.360 | 0.712 | -1.368 | 0.186 |
+| Delta-gamma, daily | -0.500 | 1.141 | -2.732 | 0.463 |
+| Delta-vega, daily | 0.082 | 0.383 | -0.749 | 0.282 |
+| Delta-vega, tuned band | 0.151 | 0.382 | -0.595 | 0.210 |
+| Delta-gamma, tuned band | -0.028 | 0.629 | -1.368 | 0.182 |
+| Static option, tuned | 0.124 | 0.392 | -0.612 | 0.154 |
+| Deep hedging, stock + option, trained on simulation | -0.110 | 0.658 | -1.504 | 0.162 |
+| **Deep hedging, stock + option, trained on 1999-2008** | 0.155 | 0.360 | -0.475 | 0.157 |
+| Deep hedging, stock + option, 1999-2008 + realized vol | 0.199 | 0.378 | -0.447 | 0.157 |
+
+| Policy | Versus | Δ std | Δ CVaR 95% | Δ cost | Holm p (CVaR) |
+|---|---|---|---|---|---:|
+| Deep hedging, stock + option, trained on 1999-2008 | BS delta | -0.234 [-0.309, -0.152] | +0.793 [0.392, 1.041] | -0.113 [-0.120, -0.107] | 0.006 |
+| Deep hedging, stock + option, trained on 1999-2008 | Delta-vega, daily | -0.023 [-0.056, 0.010] | +0.275 [0.094, 0.443] | -0.125 [-0.134, -0.115] | 0.056 |
+| Deep hedging, stock + option, trained on 1999-2008 | Static option, tuned | -0.032 [-0.058, -0.006] | +0.137 [0.017, 0.264] | +0.003 [0.001, 0.005] | 0.422 |
+| Deep hedging, stock + option, 1999-2008 + realized vol | BS delta | -0.215 [-0.296, -0.129] | +0.821 [0.396, 1.105] | -0.114 [-0.120, -0.107] | 0.006 |
+| Deep hedging, stock + option, 1999-2008 + realized vol | Delta-vega, daily | -0.004 [-0.040, 0.033] | +0.303 [0.070, 0.508] | -0.125 [-0.134, -0.116] | 0.267 |
+| Deep hedging, stock + option, 1999-2008 + realized vol | Static option, tuned | -0.014 [-0.045, 0.020] | +0.165 [-0.014, 0.323] | +0.003 [0.001, 0.004] | 0.987 |
+
+Training-seed sensitivity of the deep hedger trained on 1999-2008:
+
+| Training seed | Std P&L | CVaR 95% | Mean cost |
+|---:|---:|---:|---:|
+| 0 | 0.360 | -0.475 | 0.157 |
+| 1 | 0.360 | -0.462 | 0.155 |
+| 2 | 0.362 | -0.494 | 0.156 |
+| 3 | 0.363 | -0.472 | 0.159 |
+| 4 | 0.365 | -0.499 | 0.157 |
+
+- **The tail-loss gain over delta-vega is no longer significant after Holm**
+  (adjusted p = 0.056 over 126 tests; it was 0.03 over 72). The 44% cost
+  saving is.
+- **Against the static option rule the gain is 22%, with adjusted p = 0.42**,
+  at almost the same cost. Read it as suggestive.
+- All five training seeds beat every rule, so the uncertainty comes from the
+  test sample, not from training luck.
+
+### Robustness grid
+
+Better / worse / not significant versus BS delta in 36 cells (540 tests, one
+Holm family):
+
+| Policy | CVaR 95% | P&L std | Mean cost |
+|---|---|---|---|
+| Deep hedging, stock, CVaR | 10 / 0 / 26 | 6 / 21 / 9 | 30 / 0 / 6 |
+| Deep hedging, stock, MV λ=3 | 5 / 0 / 31 | 3 / 14 / 19 | 30 / 0 / 6 |
+| WW band, γ=100 | 10 / 0 / 26 | 3 / 9 / 24 | 30 / 0 / 6 |
+| WW band, γ=10 | 9 / 2 / 25 | 1 / 24 / 11 | 30 / 0 / 6 |
+| SAC, λ=3 | 2 / 12 / 22 | 1 / 27 / 8 | 10 / 0 / 26 |
+
+The CVaR deep hedger and the γ = 100 band are never significantly worse on
+CVaR and better in 10 cells, all at cost rates of 0.5% or more. The deep
+hedger's std is significantly **worse in 21 cells**: it trades spread for tail
+protection and cost.
+
 ## Main Comparison
 
 | Metric | RL Agent | BS Delta | Zero Hedge | RL vs BS |
@@ -195,6 +403,9 @@ or CVaR) and compare policies on a cost-versus-risk frontier.
 
 ## Cost-versus-risk frontier (2026-12-05)
 
+> **Superseded** by [Corrections and stronger baselines](#corrections-and-stronger-baselines-2026-12-29).
+> Kept as a record; the numbers below predate the fixes.
+
 ### Setup
 
 All policies run on the same 1,000 shared-seed episodes of the
@@ -265,6 +476,9 @@ Paired bootstrap 95% CIs against BS delta (5,000 resamples, same seeds):
   the next steps.
 
 ## Model-consistent pricing and option hedging (2026-12-05)
+
+> **Superseded** by [Corrections and stronger baselines](#corrections-and-stronger-baselines-2026-12-29).
+> Kept as a record; the numbers below predate the fixes.
 
 ### What changed
 
@@ -342,6 +556,9 @@ with the option (CVaR objective) minus the best classical policy:
   backtesting is the next step.
 
 ## Real-data backtest: S&P 500 and VIX, 2009-2018 out of sample (2026-12-05)
+
+> **Superseded** by [Corrections and stronger baselines](#corrections-and-stronger-baselines-2026-12-29).
+> Kept as a record; the numbers below predate the fixes.
 
 ### Setup
 
@@ -430,6 +647,9 @@ possible here: 5,000 replicates floor each raw p at 0.0002.)
 
 
 ## Multiple testing and reproducibility (2026-12-05)
+
+> **Superseded** by [Corrections and stronger baselines](#corrections-and-stronger-baselines-2026-12-29).
+> Kept as a record; the numbers below predate the fixes.
 
 ### Holm-corrected robustness grid
 

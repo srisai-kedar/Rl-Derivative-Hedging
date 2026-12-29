@@ -48,8 +48,9 @@ vec_normalize:
   clip_obs: 10.0
   clip_reward: 10.0
 callbacks:
-  eval_freq: 50000
-  n_eval_episodes: 100
+  eval_freq: 25000
+  n_eval_episodes: 200
+  eval_seed_base: 1000000
   save_freq: 100000
   verbose: 1
 paths:
