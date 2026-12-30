@@ -706,14 +706,14 @@ policy pays nothing.)
 
 ### One-command reproduction
 
-- `make reproduce` fetches the v1.0.0 release artifacts if they are missing
-  and verifies each file's SHA-256 against `release/MANIFEST.json`. It then
+- `make reproduce` unpacks the v1.1.0 artifacts from `release/` if they are
+  missing and verifies each file's SHA-256 against `release/MANIFEST.json`. It then
   regenerates every table in this file from 2026-12-05 onward and compares
   them with `reference_results/` (`scripts/verify_results.py`, relative
   tolerance 5%; text columns such as Holm verdicts must match exactly).
 - The SAC checkpoints are loaded, not retrained. Their training configs are
   in `configs/release/`. Deep hedgers are retrained from fixed seeds.
 - `make release VERSION=vX.Y.Z` rebuilds the release. It writes a
-  deterministic tarball to `dist/`, the manifest, and the refreshed
+  deterministic tarball to `release/`, the manifest, and the refreshed
   reference tables.
 

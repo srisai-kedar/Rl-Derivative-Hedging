@@ -1,11 +1,12 @@
-"""Download the release artifacts and verify them against release/MANIFEST.json.
+"""Unpack the release artifacts after checking them against release/MANIFEST.json.
 
 Usage::
 
-    python scripts/fetch_release.py            # version from the manifest
+    python scripts/fetch_release.py            # the tarball in release/
     python scripts/fetch_release.py --tarball path/to/local.tar.gz
 
-The tarball's SHA-256 and every extracted file's SHA-256 must match the
+The tarball is committed next to the manifest, so no download is needed. Its
+SHA-256 and every extracted file's SHA-256 must match the
 committed manifest; nothing is written unless all of them do. Only paths
 listed in the manifest are extracted, so the archive cannot write elsewhere.
 """
@@ -18,20 +19,13 @@ import io
 import json
 import sys
 import tarfile
-import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = "srisai-kedar/Rl-Derivative-Hedging"
 
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def fetch(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310 (fixed https URL)
-        return resp.read()
 
 
 def verify_and_extract(blob: bytes, manifest: dict, root: Path) -> int:
@@ -64,21 +58,14 @@ def verify_and_extract(blob: bytes, manifest: dict, root: Path) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--manifest", default=str(ROOT / "release" / "MANIFEST.json"))
-    ap.add_argument("--tarball", help="use a local tarball instead of downloading")
+    ap.add_argument("--tarball", help="default: the manifest's asset, next to it")
     ap.add_argument("--root", default=str(ROOT))
     args = ap.parse_args()
 
-    manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-    if args.tarball:
-        blob = Path(args.tarball).read_bytes()
-    else:
-        url = (
-            f"https://github.com/{REPO}/releases/download/"
-            f"{manifest['version']}/{manifest['asset']}"
-        )
-        print(f"Downloading {url}")
-        blob = fetch(url)
-    n = verify_and_extract(blob, manifest, Path(args.root))
+    manifest_path = Path(args.manifest)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    tarball = Path(args.tarball or manifest_path.parent / manifest["asset"])
+    n = verify_and_extract(tarball.read_bytes(), manifest, Path(args.root))
     print(f"Verified and extracted {n} files")
     return 0
 
