@@ -2,7 +2,7 @@
 # Regenerate every headline result from the released SAC checkpoints and
 # compare it with reference_results/.
 #
-#   make reproduce              # fetch checkpoints if missing, run, verify
+#   make reproduce              # unpack checkpoints if missing, run, verify
 #   SKIP_FETCH=1 make reproduce # use checkpoints already under checkpoints/
 #
 # SAC policies are loaded from the release (300k steps each; retrain with
@@ -22,7 +22,7 @@ ckpt() {
 }
 
 if [[ -z "${SKIP_FETCH:-}" ]] && ! ls -d checkpoints/sac_p0_* >/dev/null 2>&1; then
-  echo "==> Fetching release artifacts"
+  echo "==> Unpacking release artifacts"
   python scripts/fetch_release.py
 fi
 

@@ -86,6 +86,14 @@ def test_fetch_verifies_and_extracts(fake_root: Path, tmp_path: Path):
     ).read_bytes() == b"best_model.zip"
 
 
+def test_committed_tarball_matches_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr("sys.argv", ["fetch_release.py", "--root", str(tmp_path)])
+    assert fetch.main() == 0
+    assert list(tmp_path.glob("checkpoints/sac_p0_*/best_model.zip"))
+
+
 def test_fetch_rejects_tampering(fake_root: Path, tmp_path: Path):
     tarball, manifest = _package(fake_root)
     blob = tarball.read_bytes()

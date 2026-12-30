@@ -168,16 +168,15 @@ minor version: `pip install -r requirements-py311.lock.txt` or
 make reproduce
 ```
 
-This downloads the trained SAC checkpoints from the
-[v1.1.0 release](https://github.com/srisai-kedar/Rl-Derivative-Hedging/releases/tag/v1.1.0)
-(skipped if they are already under `checkpoints/`), checks every file against
+This unpacks the trained SAC checkpoints from the tarball in
+[`release/`](release/) (skipped if they are already under `checkpoints/`), checks every file against
 the SHA-256 values in [`release/MANIFEST.json`](release/MANIFEST.json), then
 regenerates each headline table and compares it with
 [`reference_results/`](reference_results/). The steps are the SAC evaluation,
 the frontier, Heston/Merton, the real-data backtest and the Holm-corrected
 grid. Deep hedgers are retrained from fixed seeds, so on a CPU the full run
-can take a few hours. On the same machine the regenerated tables are
-bit-identical to the reference. `make verify` re-runs only the comparison.
+can take a few hours. With the same machine and thread count the regenerated
+tables are bit-identical to the reference; otherwise expect small differences. `make verify` re-runs only the comparison.
 To retrain SAC as well, use `python -m src.training.train --config
 configs/release/<run>.yaml` for each run.
 
@@ -353,9 +352,9 @@ rl-derivative-hedging/
 |   |-- evaluation/       Backtest, metrics, robustness, Plotly charts
 |   `-- dashboard/        Streamlit dashboard
 |-- experiments/          Frontier, model, real-data and robustness experiments
-|-- scripts/              Reproduce, release packaging, verified fetch, data build
+|-- scripts/              Reproduce, release packaging, verified unpack, data build
 |-- reference_results/    Published summary tables that make reproduce checks
-|-- release/              MANIFEST.json: SHA-256 of every release artifact
+|-- release/              Trained checkpoints (tarball) and their SHA-256 manifest
 |-- tests/                Pytest suite with coverage gate
 |-- notebooks/            Mathematical exploration notebook
 |-- checkpoints/          Saved models and VecNormalize stats, git-ignored

@@ -1,14 +1,14 @@
-"""Package trained checkpoints and headline results for a GitHub release.
+"""Package trained checkpoints and headline results.
 
 Usage::
 
     python scripts/package_release.py --version v1.0.0
 
-Writes ``dist/rl-hedging-artifacts-<version>.tar.gz`` (deterministic: sorted
+Writes ``release/rl-hedging-artifacts-<version>.tar.gz`` (deterministic: sorted
 entries, zeroed mtimes and owners) and ``release/MANIFEST.json``, which lists
-every packaged file with its size and SHA-256. Commit the manifest and upload
-the tarball as a release asset; ``scripts/fetch_release.py`` downloads it and
-checks every file against the committed manifest before extracting.
+every packaged file with its size and SHA-256. Commit both, and delete
+the previous tarball; ``scripts/fetch_release.py`` checks every file against
+the manifest before extracting.
 
 Also refreshes ``reference_results/``: the small summary tables that
 ``scripts/verify_results.py`` compares a fresh ``make reproduce`` against.
@@ -109,7 +109,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--version", required=True, help="release tag, e.g. v1.0.0")
     ap.add_argument("--root", default=str(ROOT))
-    ap.add_argument("--dist", default="dist")
+    ap.add_argument("--dist", default="release")
     args = ap.parse_args()
 
     root = Path(args.root).resolve()
